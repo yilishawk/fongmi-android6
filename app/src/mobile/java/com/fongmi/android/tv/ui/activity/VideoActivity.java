@@ -1214,6 +1214,11 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
         public void onLoadFailed(@Nullable Drawable errorDrawable) {
             mBinding.player.setDefaultArtwork(errorDrawable);
         }
+
+        @Override
+        public void onLoadCleared(@Nullable Drawable placeholder) {
+            mBinding.player.setDefaultArtwork(null);
+        }
     };
 
     private void saveHistory(boolean exit) {
