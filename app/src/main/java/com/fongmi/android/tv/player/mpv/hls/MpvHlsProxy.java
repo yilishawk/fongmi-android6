@@ -54,6 +54,7 @@ public final class MpvHlsProxy extends NanoHTTPD {
     private static final int CONNECT_TIMEOUT_MS = 8000;
     private static final int READ_TIMEOUT_MS = 12000;
     private static final int PLAYLIST_MAX_BYTES = 1024 * 1024;
+    private static final int MAX_REDIRECTS = 5;
 
     private static volatile MpvHlsProxy instance;
 
@@ -147,10 +148,15 @@ public final class MpvHlsProxy extends NanoHTTPD {
     private Response handle(String id, Session session, String target, Map<String, String> clientHeaders) throws IOException {
         String range = clientHeaders == null ? null : clientHeaders.get("range");
         boolean ranged = !TextUtils.isEmpty(range);
-        HttpURLConnection connection = open(target, session.headers, range);
+        OpenResult opened = open(target, session.headers, range);
+        HttpURLConnection connection = opened.connection;
+        // ⭐ playlist 重写必须用**重定向后的最终 URL** 做 base：m3u8 里多是相对路径
+        // （如 /redirect/xxx.ts），源站入口 m3u8 若 302 到另一个域名，用原始 URL 解析会
+        // 拼回原域名并 404（b6 实测：MPV 播不了、EXO 正常）。
+        String finalUrl = opened.url;
         int code = connection.getResponseCode();
         if (code >= 400) {
-            Log.w(TAG, "upstream " + code + " url=" + target);
+            Log.w(TAG, "upstream " + code + " url=" + finalUrl);
             return newFixedLengthResponse(toStatus(code), MIME_PLAINTEXT, "upstream " + code);
         }
         String contentType = connection.getContentType();
@@ -164,7 +170,7 @@ public final class MpvHlsProxy extends NanoHTTPD {
         // ---- playlist：Content-Type 优先 ----
         if (isPlaylistMime(contentType)) {
             String text = readAll(stream, PLAYLIST_MAX_BYTES);
-            return playlistResponse(target, text, id);
+            return playlistResponse(finalUrl, text, id);
         }
 
         // ---- 读开头：既用于 playlist 兜底判断，也用于剥壳探测 ----
@@ -173,7 +179,7 @@ public final class MpvHlsProxy extends NanoHTTPD {
 
         // ---- playlist 兜底：上游 Content-Type 报错时靠内容认 ----
         if (looksLikePlaylist(headText)) {
-            return playlistResponse(target, headText + readAll(stream, PLAYLIST_MAX_BYTES), id);
+            return playlistResponse(finalUrl, headText + readAll(stream, PLAYLIST_MAX_BYTES), id);
         }
 
         // ---- 带 Range 的分片：原样透传（剥壳会打乱偏移） ----
@@ -188,7 +194,7 @@ public final class MpvHlsProxy extends NanoHTTPD {
             // ⭐ 验收日志（清单 §五）：strip image prefix offset=54 prefixBytes=54 kind=bmp
             Log.i(TAG, String.format(Locale.US,
                     "strip image prefix offset=%d prefixBytes=%d kind=%s url=%s",
-                    stripOffset, head.length, MpvHlsSegmentContentPolicy.imagePrefixKind(head, head.length), target));
+                    stripOffset, head.length, MpvHlsSegmentContentPolicy.imagePrefixKind(head, head.length), finalUrl));
             long stripped = MpvHlsSegmentContentPolicy.strippedContentLength(contentLength, stripOffset);
             InputStream body = new SequenceInputStream(new ByteArrayInputStream(head, stripOffset, head.length - stripOffset), stream);
             if (stripped > 0) return newFixedLengthResponse(Response.Status.OK, mimeOf(contentType), body, stripped);
@@ -210,24 +216,48 @@ public final class MpvHlsProxy extends NanoHTTPD {
 
     // ------------------------------------------------------------------ upstream
 
-    private HttpURLConnection open(String target, Map<String, String> headers, String range) throws IOException {
-        HttpURLConnection connection = (HttpURLConnection) new URL(target).openConnection();
-        connection.setInstanceFollowRedirects(true);
-        connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
-        connection.setReadTimeout(READ_TIMEOUT_MS);
-        // ⚠ 不要 gzip：解压后长度对不上，剥壳的 Content-Length 修正会算错
-        connection.setRequestProperty("Accept-Encoding", "identity");
-        for (Map.Entry<String, String> entry : headers.entrySet()) {
-            String key = entry.getKey();
-            if (key == null || entry.getValue() == null) continue;
-            // 逐请求头 / 由本方法自己管的，不能照搬
-            if (key.equalsIgnoreCase("Range") || key.equalsIgnoreCase("Host")
-                    || key.equalsIgnoreCase("Accept-Encoding") || key.equalsIgnoreCase("Connection")
-                    || key.equalsIgnoreCase("Content-Length")) continue;
-            connection.setRequestProperty(key, entry.getValue());
+    /**
+     * 发起 GET 并**手动**跟随重定向（最多 {@link #MAX_REDIRECTS} 跳），返回最终连接与最终 URL。
+     *
+     * <p>为什么不用 {@code setInstanceFollowRedirects(true)}：playlist 里的分片/密钥地址
+     * 大多是相对路径（如 {@code /redirect/xxx.ts}），重写时必须以**重定向后的最终 URL** 为 base。
+     * 实测源站入口 m3u8 会 302 到另一个域名，若仍按原始 URL 解析，相对地址会拼回原域名并 404
+     * （b6 实测：MPV 播不了、EXO 正常）。自动跟随拿不到最终 URL，所以自己跟。</p>
+     */
+    private OpenResult open(String target, Map<String, String> headers, String range) throws IOException {
+        String current = target;
+        for (int hop = 0; ; hop++) {
+            HttpURLConnection connection = (HttpURLConnection) new URL(current).openConnection();
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
+            connection.setReadTimeout(READ_TIMEOUT_MS);
+            // ⚠ 不要 gzip：解压后长度对不上，剥壳的 Content-Length 修正会算错
+            connection.setRequestProperty("Accept-Encoding", "identity");
+            for (Map.Entry<String, String> entry : headers.entrySet()) {
+                String key = entry.getKey();
+                if (key == null || entry.getValue() == null) continue;
+                // 逐请求头 / 由本方法自己管的，不能照搬
+                if (key.equalsIgnoreCase("Range") || key.equalsIgnoreCase("Host")
+                        || key.equalsIgnoreCase("Accept-Encoding") || key.equalsIgnoreCase("Connection")
+                        || key.equalsIgnoreCase("Content-Length")) continue;
+                connection.setRequestProperty(key, entry.getValue());
+            }
+            if (!TextUtils.isEmpty(range)) connection.setRequestProperty("Range", range);
+            int code = connection.getResponseCode();
+            if (!isRedirect(code)) return new OpenResult(connection, current);
+            String location = connection.getHeaderField("Location");
+            // 3xx 却没给 Location：跟原实现一致，不跟随，把 3xx 原样交给上层
+            if (TextUtils.isEmpty(location)) return new OpenResult(connection, current);
+            connection.disconnect();
+            if (hop >= MAX_REDIRECTS) throw new IOException("too many redirects: " + target);
+            String next = resolve(current, location);
+            Log.i(TAG, "redirect " + code + " " + current + " -> " + next);
+            current = next;
         }
-        if (!TextUtils.isEmpty(range)) connection.setRequestProperty("Range", range);
-        return connection;
+    }
+
+    private static boolean isRedirect(int code) {
+        return code == 301 || code == 302 || code == 303 || code == 307 || code == 308;
     }
 
     private static boolean isPlaylistMime(String contentType) {
@@ -330,6 +360,18 @@ public final class MpvHlsProxy extends NanoHTTPD {
     private static Response.Status toStatus(int code) {
         Response.Status status = Response.Status.lookup(code);
         return status == null ? Response.Status.OK : status;
+    }
+
+    /** {@link #open} 的结果：最终连接 + 重定向后的最终 URL（playlist 重写的 base）。 */
+    private static final class OpenResult {
+
+        final HttpURLConnection connection;
+        final String url;
+
+        OpenResult(HttpURLConnection connection, String url) {
+            this.connection = connection;
+            this.url = url;
+        }
     }
 
     private static final class Session {
