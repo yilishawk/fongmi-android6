@@ -593,7 +593,7 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
         mBinding.progressLayout.showContent();
         mBinding.name.setText(item.getName());
         App.removeCallbacks(mR4);
-        setArtwork(item.getPic());
+        renderArtwork(item.getPic());
         checkKeepImg();
         setText(item);
         updateKeep();
@@ -609,7 +609,7 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
     private void renderVodMetadata(String name, String pic) {
         if (name.isEmpty() && pic.isEmpty()) return;
         if (!name.isEmpty()) mBinding.name.setText(name);
-        if (!pic.isEmpty()) setArtwork();
+        if (!pic.isEmpty()) renderArtwork(pic);
         updateKeep();
     }
 
@@ -687,7 +687,7 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
 
     @Override
     public void renderArtwork(String url) {
-        setArtwork(url);
+        ImgUtil.load(this, url, mArtworkTarget);
     }
 
     @Override
@@ -1204,24 +1204,17 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
         else if (isVisible(mBinding.control.getRoot())) setR1Callback();
     }
 
-    private void setArtwork(String url) {
-        mHistory.setVodPic(url);
-        setArtwork();
-    }
+    private final CustomTarget<Drawable> mArtworkTarget = new CustomTarget<>() {
+        @Override
+        public void onResourceReady(@NonNull Drawable resource, @Nullable Transition<? super Drawable> transition) {
+            mBinding.player.setDefaultArtwork(resource);
+        }
 
-    private void setArtwork() {
-        ImgUtil.load(this, mHistory.getVodPic(), new CustomTarget<>() {
-            @Override
-            public void onResourceReady(@NonNull Drawable resource, @Nullable Transition<? super Drawable> transition) {
-                mBinding.player.setDefaultArtwork(resource);
-            }
-
-            @Override
-            public void onLoadFailed(@Nullable Drawable errorDrawable) {
-                mBinding.player.setDefaultArtwork(errorDrawable);
-            }
-        });
-    }
+        @Override
+        public void onLoadFailed(@Nullable Drawable errorDrawable) {
+            mBinding.player.setDefaultArtwork(errorDrawable);
+        }
+    };
 
     private void saveHistory(boolean exit) {
         PlaybackService service = service();

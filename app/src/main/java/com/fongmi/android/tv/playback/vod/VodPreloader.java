@@ -85,7 +85,7 @@ final class VodPreloader {
 
     private void start(Result result, Episode episode) {
         result.getUrl().set(state.getQualityPosition());
-        MediaMetadata metadata = VodPlaybackMedia.metadata(state.getHistory(), episode);
+        MediaMetadata metadata = VodPlaybackMedia.metadata(state.getHistory(), episode, result);
         if (host.preloadPlayback(result, getStartPositionMs(result), metadata)) state.completePreload(result);
         else clear();
     }

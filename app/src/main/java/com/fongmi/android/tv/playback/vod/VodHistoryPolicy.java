@@ -21,6 +21,7 @@ public class VodHistoryPolicy {
         if (!TextUtils.isEmpty(mark)) history.setVodRemarks(mark);
         if (Setting.isIncognito()) history.delete();
         history.setVodName(item.getName());
+        history.setVodPic(item.getPic());
         return history;
     }
 

@@ -132,7 +132,7 @@ public class VodPlaybackController {
         host.renderUseParse(state.isUseParse());
         host.renderQuality(result, result.getUrl().isMulti());
         if (result.hasDesc()) host.renderDescription(result.getDesc());
-        if (result.hasArtwork()) host.renderArtwork(result.getArtwork());
+        host.renderArtwork(VodPlaybackMedia.artwork(state.getHistory(), result));
     }
 
     private void updatePlaybackPosition(Result result) {
@@ -429,7 +429,9 @@ public class VodPlaybackController {
     }
 
     private MediaMetadata publishPlaybackMetadata(Episode episode) {
-        MediaMetadata metadata = VodPlaybackMedia.metadata(state.getHistory(), episode);
+        History history = state.getHistory();
+        Result result = state.getPlayingRequest() == null ? null : state.getQuality();
+        MediaMetadata metadata = VodPlaybackMedia.metadata(history, episode, result);
         state.setPlaybackMetadata(metadata);
         host.renderPlaybackMetadata(metadata);
         return metadata;

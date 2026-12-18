@@ -61,6 +61,11 @@ public class Nano extends NanoHTTPD {
     }
 
     @Override
+    protected boolean useGzipWhenAccepted(Response response) {
+        return false;
+    }
+
+    @Override
     public Response serve(IHTTPSession session) {
         String url = session.getUri().trim();
         Map<String, String> files = new HashMap<>();
