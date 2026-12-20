@@ -5,6 +5,20 @@
     android:layout_height="match_parent"
     android:orientation="vertical">
 
+    <com.fongmi.android.tv.ui.custom.CustomTitleView
+        android:id="@+id/title"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="24dp"
+        android:layout_marginTop="24dp"
+        android:layout_marginEnd="24dp"
+        android:ellipsize="marquee"
+        android:focusable="true"
+        android:singleLine="true"
+        android:text="@string/app_name"
+        android:textColor="@color/white"
+        android:textSize="24sp" />
+
     <androidx.leanback.widget.HorizontalGridView
         android:id="@+id/recycler"
         android:layout_width="match_parent"
@@ -12,7 +26,7 @@
         android:clipChildren="false"
         android:clipToPadding="false"
         android:paddingStart="24dp"
-        android:paddingTop="24dp"
+        android:paddingTop="16dp"
         android:paddingEnd="24dp"
         app:focusOutEnd="false"
         app:focusOutFront="false" />
