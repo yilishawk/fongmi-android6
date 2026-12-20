@@ -4,14 +4,15 @@ import android.text.TextUtils;
 import android.util.Base64;
 import android.util.Log;
 
+import com.github.catvod.net.OkHttp;
+
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.SequenceInputStream;
-import java.net.HttpURLConnection;
 import java.net.URI;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -20,8 +21,11 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.zip.GZIPInputStream;
 
 import fi.iki.elonen.NanoHTTPD;
+import okhttp3.Request;
+import okhttp3.ResponseBody;
 
 /**
  * MPV 用的最小 HLS 代理：**playlist 重写 + 分片剥壳**。
@@ -49,6 +53,16 @@ import fi.iki.elonen.NanoHTTPD;
  * 并记在会话里，引擎经 {@link #adTimeline(String)} 取计划后 seek 跳过。
  * 清单本身<b>不删片、不改时间轴</b>，理由见 {@link HlsAdTimeline} 类注释。</p>
  *
+ * <p>上游抓取与 EXO 共用同一套 OkHttp（{@code OkHttp.player()}）：入口 m3u8 跨域
+ * 302 到最终域名、分片只在最终域名上存在这类源，EXO 能播而 MPV 播放失败，
+ * 差别不在「跟没跟重定向」（旧实现已手动跟随并用最终 URL 做 base），而在
+ * 抓取栈——旧实现用 {@code HttpURLConnection}，安卓 6 上它的 TLS/证书根库、
+ * DNS、壳代理规则都与 EXO 的 OkHttp（trust-all、自定义 DNS、代理选择器、
+ * 请求/响应拦截器）不同，最终域名握手或解析失败时代理只能回 500。
+ * 改用同一客户端后，重定向、跨域请求头策略（OkHttp 跨域自动丢弃
+ * Authorization，UA/Referer/Cookie 保留，与 EXO 一致）、超时都与 EXO 对齐；
+ * 最终 URL 取 {@code response.request().url()}，仍作 playlist 重写 base。</p>
+ *
  * <p>⚠ 回滚：删掉本类与 {@link MpvHlsSegmentContentPolicy}，并去掉
  * {@code MpvPlayerEngine.startInternal()} 里的代理挂载那一行（见该处注释）。</p>
  */
@@ -57,10 +71,7 @@ public final class MpvHlsProxy extends NanoHTTPD {
     private static final String TAG = "MpvHlsProxy";
     private static final String PATH_PREFIX = "/p/";
     private static final String PLAYLIST_MIME = "application/vnd.apple.mpegurl";
-    private static final int CONNECT_TIMEOUT_MS = 8000;
-    private static final int READ_TIMEOUT_MS = 12000;
     private static final int PLAYLIST_MAX_BYTES = 1024 * 1024;
-    private static final int MAX_REDIRECTS = 5;
 
     private static volatile MpvHlsProxy instance;
 
@@ -84,7 +95,7 @@ public final class MpvHlsProxy extends NanoHTTPD {
             String id = UUID.randomUUID().toString().replace("-", "");
             server.sessions.put(id, new Session(url, headers == null ? new HashMap<>() : new HashMap<>(headers)));
             String proxyUrl = server.baseUrl() + PATH_PREFIX + id;
-            Log.i(TAG, "session opened id=" + id + " url=" + url);
+            Log.i(TAG, "session opened id=" + id + " url=" + redact(url));
             return proxyUrl;
         } catch (Throwable e) {
             Log.w(TAG, "proxy unavailable, fallback to direct url", e);
@@ -167,81 +178,205 @@ public final class MpvHlsProxy extends NanoHTTPD {
             return newFixedLengthResponse(Response.Status.BAD_REQUEST, MIME_PLAINTEXT, "no target");
         }
         try {
-            return handle(id, session, target, httpSession.getHeaders());
+            return handle(id, session, target, httpSession.getHeaders(),
+                    httpSession.getMethod() == Method.HEAD);
         } catch (Throwable e) {
-            Log.w(TAG, "serve failed url=" + target, e);
+            // 异常类型要进日志：TLS 握手、DNS、超时在真机上只能靠这一行区分。
+            Log.w(TAG, "serve failed " + e.getClass().getSimpleName() + ": " + e.getMessage()
+                    + " url=" + redact(target), e);
             return newFixedLengthResponse(Response.Status.INTERNAL_ERROR, MIME_PLAINTEXT, "proxy error");
         }
     }
 
-    private Response handle(String id, Session session, String target, Map<String, String> clientHeaders) throws IOException {
+    private Response handle(String id, Session session, String target,
+                            Map<String, String> clientHeaders, boolean head) throws IOException {
         String range = clientHeaders == null ? null : clientHeaders.get("range");
         boolean ranged = !TextUtils.isEmpty(range);
         OpenResult opened = open(target, session.headers, range);
-        HttpURLConnection connection = opened.connection;
-        // ⭐ playlist 重写必须用**重定向后的最终 URL** 做 base：m3u8 里多是相对路径
-        // （如 /redirect/xxx.ts），源站入口 m3u8 若 302 到另一个域名，用原始 URL 解析会
-        // 拼回原域名并 404（b6 实测：MPV 播不了、EXO 正常）。
-        String finalUrl = opened.url;
-        int code = connection.getResponseCode();
-        if (code >= 400) {
-            Log.w(TAG, "upstream " + code + " url=" + finalUrl);
-            return newFixedLengthResponse(toStatus(code), MIME_PLAINTEXT, "upstream " + code);
+        okhttp3.Response upstream = opened.response;
+        try {
+            // ⭐ playlist 重写必须用**重定向后的最终 URL** 做 base：m3u8 里多是相对路径
+            // （如 /redirect/xxx.ts），源站入口 m3u8 若 302 到另一个域名，用原始 URL 解析会
+            // 拼回原域名并 404。OkHttp 自动跟随重定向，最终 URL 在 request 里。
+            String finalUrl = opened.url;
+            int code = upstream.code();
+            String contentType = upstream.header("Content-Type");
+            // 带 Range 取到 206 的 playlist 是截断的清单，重写出来必然坏；
+            // 清单不该按 Range 取，丢掉 Range 重新取全文（分片的 Range 不受影响）。
+            if (ranged && code == 206 && isPlaylistMime(contentType)) {
+                Log.i(TAG, "playlist ranged 206, refetch without range url=" + redact(finalUrl));
+                upstream.close();
+                opened = open(target, session.headers, null);
+                upstream = opened.response;
+                finalUrl = opened.url;
+                code = upstream.code();
+                contentType = upstream.header("Content-Type");
+                ranged = false;
+            }
+            if (code >= 400) {
+                Log.w(TAG, "upstream " + code + " url=" + redact(finalUrl)
+                        + (ranged ? " range=" + range : "") + (head ? " head" : ""));
+                upstream.close();
+                return newFixedLengthResponse(toStatus(code), MIME_PLAINTEXT, "upstream " + code);
+            }
+            ResponseBody body = upstream.body();
+            long contentLength = body == null ? -1 : body.contentLength();
+            String contentEncoding = upstream.header("Content-Encoding");
+            boolean entry = target.equals(session.url);
+
+            // ---- playlist：Content-Type 优先 ----
+            if (isPlaylistMime(contentType)) {
+                String text = readPlaylist(body, contentEncoding);
+                upstream.close();
+                return playlistResponse(session, target, finalUrl, text, id, entry, head);
+            }
+
+            // ---- HEAD（非清单）：只回响应头，不下载分片体 ----
+            // 上游仍按 GET 打开（不少源站对 HEAD 回 405），拿到头就关连接；
+            // Content-Length/Content-Range 按上游原样回，body 为空。
+            if (head) {
+                Response response = emptyResponse(toStatus(code), mimeOf(contentType), contentLength);
+                copyRangeHeaders(response, upstream, range, contentLength);
+                copyHeader(response, upstream, "Content-Encoding");
+                upstream.close();
+                return response;
+            }
+
+            if (body == null) {
+                upstream.close();
+                return emptyResponse(toStatus(code), mimeOf(contentType), 0);
+            }
+            InputStream stream = new ClosingInputStream(body.byteStream(), upstream);
+
+            // ---- 读开头：既用于 playlist 兜底判断，也用于剥壳探测 ----
+            byte[] prefix = readPrefix(stream, MpvHlsSegmentContentPolicy.IMAGE_PREFIX_SCAN_LIMIT);
+            String headText = new String(prefix, StandardCharsets.UTF_8);
+
+            // ---- playlist 兜底：上游 Content-Type 报错时靠内容认 ----
+            if (looksLikePlaylist(headText)) {
+                String text = headText + readAll(stream, PLAYLIST_MAX_BYTES);
+                upstream.close();
+                return playlistResponse(session, target, finalUrl, text, id, entry, false);
+            }
+
+            // ---- 带 Range 的分片：原样透传（剥壳会打乱偏移） ----
+            // 206 必须带 Content-Range 回给 ffmpeg，缺了它会判定响应无效；
+            // 上游没给就按请求 Range 合成。Content-Length 已知时定长回，
+            // 不再一律 chunked。
+            if (ranged) {
+                InputStream rangedBody = new SequenceInputStream(new ByteArrayInputStream(prefix), stream);
+                Response response = contentLength >= 0
+                        ? newFixedLengthResponse(toStatus(code), mimeOf(contentType), rangedBody, contentLength)
+                        : newChunkedResponse(toStatus(code), mimeOf(contentType), rangedBody);
+                copyRangeHeaders(response, upstream, range, contentLength);
+                copyHeader(response, upstream, "Content-Encoding");
+                return response;
+            }
+
+            // ---- 分片：探测假图片头（压缩体上探测不到壳，自然落到透传） ----
+            int stripOffset = TextUtils.isEmpty(contentEncoding)
+                    ? MpvHlsSegmentContentPolicy.findTransportStreamOffset(prefix, prefix.length) : 0;
+            if (stripOffset > 0 && stripOffset < prefix.length) {
+                // ⭐ 验收日志（清单 §五）：strip image prefix offset=54 prefixBytes=54 kind=bmp
+                Log.i(TAG, String.format(Locale.US,
+                        "strip image prefix offset=%d prefixBytes=%d kind=%s url=%s",
+                        stripOffset, prefix.length,
+                        MpvHlsSegmentContentPolicy.imagePrefixKind(prefix, prefix.length), redact(finalUrl)));
+                long stripped = MpvHlsSegmentContentPolicy.strippedContentLength(contentLength, stripOffset);
+                InputStream strippedBody = new SequenceInputStream(
+                        new ByteArrayInputStream(prefix, stripOffset, prefix.length - stripOffset), stream);
+                if (stripped > 0) return newFixedLengthResponse(Response.Status.OK, mimeOf(contentType), strippedBody, stripped);
+                return newChunkedResponse(Response.Status.OK, mimeOf(contentType), strippedBody);
+            }
+
+            // 没找到壳（或本来就是干净 TS）⇒ 原样透传，编码/Range 能力头一并转发
+            InputStream plainBody = new SequenceInputStream(new ByteArrayInputStream(prefix), stream);
+            Response response = contentLength > 0
+                    ? newFixedLengthResponse(toStatus(code), mimeOf(contentType), plainBody, contentLength)
+                    : newChunkedResponse(toStatus(code), mimeOf(contentType), plainBody);
+            copyHeader(response, upstream, "Accept-Ranges");
+            copyHeader(response, upstream, "Content-Encoding");
+            return response;
+        } catch (IOException | RuntimeException e) {
+            upstream.close();
+            throw e;
         }
-        String contentType = connection.getContentType();
-        // ⚠ 不能用 URLConnection.getContentLengthLong()：它是 **API 24** 新增
-        // （api-versions.xml: java/net/URLConnection.getContentLengthLong()J since 24），
-        // minSdk 23 上会 NoSuchMethodError。getHeaderFieldInt 是 API 1。
-        // 分片不可能超过 2 GiB，int 足够。
-        long contentLength = connection.getHeaderFieldInt("Content-Length", -1);
-        InputStream stream = connection.getInputStream();
-
-        // ---- playlist：Content-Type 优先 ----
-        if (isPlaylistMime(contentType)) {
-            String text = readAll(stream, PLAYLIST_MAX_BYTES);
-            return playlistResponse(session, finalUrl, text, id, target.equals(session.url));
-        }
-
-        // ---- 读开头：既用于 playlist 兜底判断，也用于剥壳探测 ----
-        byte[] head = readPrefix(stream, MpvHlsSegmentContentPolicy.IMAGE_PREFIX_SCAN_LIMIT);
-        String headText = new String(head, StandardCharsets.UTF_8);
-
-        // ---- playlist 兜底：上游 Content-Type 报错时靠内容认 ----
-        if (looksLikePlaylist(headText)) {
-            return playlistResponse(session, finalUrl, headText + readAll(stream, PLAYLIST_MAX_BYTES), id, target.equals(session.url));
-        }
-
-        // ---- 带 Range 的分片：原样透传（剥壳会打乱偏移） ----
-        if (ranged) {
-            return newChunkedResponse(toStatus(code), mimeOf(contentType),
-                    new SequenceInputStream(new ByteArrayInputStream(head), stream));
-        }
-
-        // ---- 分片：探测假图片头 ----
-        int stripOffset = MpvHlsSegmentContentPolicy.findTransportStreamOffset(head, head.length);
-        if (stripOffset > 0 && stripOffset < head.length) {
-            // ⭐ 验收日志（清单 §五）：strip image prefix offset=54 prefixBytes=54 kind=bmp
-            Log.i(TAG, String.format(Locale.US,
-                    "strip image prefix offset=%d prefixBytes=%d kind=%s url=%s",
-                    stripOffset, head.length, MpvHlsSegmentContentPolicy.imagePrefixKind(head, head.length), finalUrl));
-            long stripped = MpvHlsSegmentContentPolicy.strippedContentLength(contentLength, stripOffset);
-            InputStream body = new SequenceInputStream(new ByteArrayInputStream(head, stripOffset, head.length - stripOffset), stream);
-            if (stripped > 0) return newFixedLengthResponse(Response.Status.OK, mimeOf(contentType), body, stripped);
-            return newChunkedResponse(Response.Status.OK, mimeOf(contentType), body);
-        }
-
-        // 没找到壳（或本来就是干净 TS）⇒ 原样透传
-        InputStream body = new SequenceInputStream(new ByteArrayInputStream(head), stream);
-        if (contentLength > 0) return newFixedLengthResponse(toStatus(code), mimeOf(contentType), body, contentLength);
-        return newChunkedResponse(toStatus(code), mimeOf(contentType), body);
     }
 
-    private Response playlistResponse(Session session, String playlistUrl, String text, String id, boolean entry) {
-        analyzeAdblock(session, playlistUrl, text, entry);
+    /** 读 playlist 全文；上游无视 identity 硬回 gzip 时解开再重写。 */
+    private String readPlaylist(ResponseBody body, String contentEncoding) throws IOException {
+        if (body == null) return "";
+        InputStream stream = body.byteStream();
+        if ("gzip".equalsIgnoreCase(contentEncoding)) stream = new GZIPInputStream(stream);
+        return readAll(stream, PLAYLIST_MAX_BYTES);
+    }
+
+    /** HEAD 用的空 body 响应：长度按上游声明（未知则 chunked 空体）。 */
+    private Response emptyResponse(Response.Status status, String mime, long contentLength) {
+        if (contentLength >= 0) {
+            return newFixedLengthResponse(status, mime, new ByteArrayInputStream(new byte[0]), contentLength);
+        }
+        return newChunkedResponse(status, mime, new ByteArrayInputStream(new byte[0]));
+    }
+
+    private void copyHeader(Response response, okhttp3.Response upstream, String name) {
+        String value = upstream.header(name);
+        if (!TextUtils.isEmpty(value)) response.addHeader(name, value);
+    }
+
+    /**
+     * 转发 Range 相关响应头。206 缺 Content-Range 时按请求合成
+     * （{@code bytes start-end/*}），否则 ffmpeg 会把 206 当无效响应。
+     */
+    private void copyRangeHeaders(Response response, okhttp3.Response upstream, String range, long contentLength) {
+        String contentRange = upstream.header("Content-Range");
+        if (TextUtils.isEmpty(contentRange) && upstream.code() == 206) {
+            contentRange = synthesizeContentRange(range, contentLength);
+        }
+        if (!TextUtils.isEmpty(contentRange)) response.addHeader("Content-Range", contentRange);
+        String acceptRanges = upstream.header("Accept-Ranges");
+        if (TextUtils.isEmpty(acceptRanges) && upstream.code() == 206) acceptRanges = "bytes";
+        if (!TextUtils.isEmpty(acceptRanges)) response.addHeader("Accept-Ranges", acceptRanges);
+    }
+
+    /** 把 {@code Range: bytes=a-b} 合成 {@code Content-Range: bytes a-b/*}；解析不了返回 null。 */
+    private static String synthesizeContentRange(String range, long contentLength) {
+        if (TextUtils.isEmpty(range)) return null;
+        String value = range.trim().toLowerCase(Locale.US);
+        if (!value.startsWith("bytes=")) return null;
+        String spec = value.substring("bytes=".length()).trim();
+        int dash = spec.indexOf('-');
+        if (dash <= 0 || spec.indexOf(',') >= 0) return null;
+        String start = spec.substring(0, dash).trim();
+        String end = spec.substring(dash + 1).trim();
+        if (!isDigits(start) || (!end.isEmpty() && !isDigits(end))) return null;
+        if (end.isEmpty()) {
+            // 开放区间：用实际回的字节数算末尾，算不出就不合成（不回非法头）
+            if (contentLength <= 0) return null;
+            try {
+                end = String.valueOf(Long.parseLong(start) + contentLength - 1);
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        }
+        return "bytes " + start + "-" + end + "/*";
+    }
+
+    private static boolean isDigits(String text) {
+        if (text.isEmpty()) return false;
+        for (int i = 0; i < text.length(); i++) if (!Character.isDigit(text.charAt(i))) return false;
+        return true;
+    }
+
+    private Response playlistResponse(Session session, String target, String playlistUrl,
+                                      String text, String id, boolean entry, boolean head) {
+        analyzeAdblock(session, target, playlistUrl, text, entry);
         String rewritten = rewritePlaylist(playlistUrl, text, id);
         byte[] bytes = rewritten.getBytes(StandardCharsets.UTF_8);
-        Log.i(TAG, "playlist rewritten bytes=" + text.length() + " -> " + bytes.length + " url=" + playlistUrl);
-        return newFixedLengthResponse(Response.Status.OK, PLAYLIST_MIME, new ByteArrayInputStream(bytes), bytes.length);
+        Log.i(TAG, "playlist rewritten bytes=" + text.length() + " -> " + bytes.length
+                + " url=" + redact(playlistUrl));
+        InputStream body = head ? new ByteArrayInputStream(new byte[0]) : new ByteArrayInputStream(bytes);
+        return newFixedLengthResponse(Response.Status.OK, PLAYLIST_MIME, body, bytes.length);
     }
 
     // ------------------------------------------------------------------ 智能去广计划
@@ -252,7 +387,7 @@ public final class MpvHlsProxy extends NanoHTTPD {
      * 而地址又不在变体表里的 media playlist 来源不明，同样不采信。
      * 任何异常静默放弃计划，不影响清单重写与播放。
      */
-    private void analyzeAdblock(Session session, String playlistUrl, String text, boolean entry) {
+    private void analyzeAdblock(Session session, String target, String playlistUrl, String text, boolean entry) {
         try {
             if (!looksLikePlaylist(text)) return;
             synchronized (session) {
@@ -274,16 +409,20 @@ public final class MpvHlsProxy extends NanoHTTPD {
                     }
                     return;
                 }
-                if (session.renditionUrls.contains(playlistUrl)) return;
-                boolean declaredVariant = session.declaredVariants.contains(playlistUrl);
+                // 身份按「请求地址或重定向后最终地址」任一命中算：主清单登记的是
+                // 请求地址，变体清单本身再 302 时最终地址对不上，只认最终地址会
+                // 把计划误丢（只影响去广，不影响播放，但没必要丢）。
+                if (session.renditionUrls.contains(target) || session.renditionUrls.contains(playlistUrl)) return;
+                boolean declaredVariant = session.declaredVariants.contains(target)
+                        || session.declaredVariants.contains(playlistUrl);
                 if (!declaredVariant && !entry && session.masterSeen) return;
                 HlsAdTimeline timeline = HlsAdTimeline.detect(text, playlistUrl);
-                if (declaredVariant) session.variantTimelines.put(playlistUrl, timeline);
+                if (declaredVariant) session.variantTimelines.put(target, timeline);
                 else session.directTimeline = timeline;
                 if (!timeline.isEmpty()) {
                     Log.i(TAG, "adblock planned ranges=" + timeline.rangeCount()
                             + " cuts=" + timeline.describe() + " reason=" + timeline.reason()
-                            + " url=" + playlistUrl);
+                            + " url=" + redact(playlistUrl));
                 }
             }
         } catch (Throwable e) {
@@ -303,47 +442,72 @@ public final class MpvHlsProxy extends NanoHTTPD {
     // ------------------------------------------------------------------ upstream
 
     /**
-     * 发起 GET 并**手动**跟随重定向（最多 {@link #MAX_REDIRECTS} 跳），返回最终连接与最终 URL。
+     * 用与 EXO 相同的 OkHttp 客户端（{@code OkHttp.player()}）取上游，
+     * 自动跟随重定向，返回最终响应与最终 URL。
      *
-     * <p>为什么不用 {@code setInstanceFollowRedirects(true)}：playlist 里的分片/密钥地址
-     * 大多是相对路径（如 {@code /redirect/xxx.ts}），重写时必须以**重定向后的最终 URL** 为 base。
-     * 实测源站入口 m3u8 会 302 到另一个域名，若仍按原始 URL 解析，相对地址会拼回原域名并 404
-     * （b6 实测：MPV 播不了、EXO 正常）。自动跟随拿不到最终 URL，所以自己跟。</p>
+     * <p>为什么不用 {@code HttpURLConnection} 手动跟：重定向本身旧实现已经跟了、
+     * base 也用了最终 URL，真机仍失败说明缺口在抓取栈——安卓 6 上
+     * HttpURLConnection 的 TLS/根证书、系统 DNS 与 EXO 的 OkHttp
+     * （trust-all、自定义 DNS/DoH、壳代理选择器、auth 拦截器）都不一致，
+     * 跨域 302 到的最终域名在代理这侧握手/解析失败就只能回 500，
+     * 而 EXO 同源正常。共用同一客户端后这些差异全部消失，超时也与 EXO 对齐。</p>
+     *
+     * <p>跨域请求头策略与 EXO 完全一致（同一客户端自动处理）：OkHttp 跨域
+     * 自动丢弃 {@code Authorization} 防凭据泄漏到新域名，UA/Referer/Cookie
+     * 保留——不少源站靠 Referer/UA 防盗链，丢了反而 403。</p>
      */
     private OpenResult open(String target, Map<String, String> headers, String range) throws IOException {
-        String current = target;
-        for (int hop = 0; ; hop++) {
-            HttpURLConnection connection = (HttpURLConnection) new URL(current).openConnection();
-            connection.setInstanceFollowRedirects(false);
-            connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
-            connection.setReadTimeout(READ_TIMEOUT_MS);
-            // ⚠ 不要 gzip：解压后长度对不上，剥壳的 Content-Length 修正会算错
-            connection.setRequestProperty("Accept-Encoding", "identity");
-            for (Map.Entry<String, String> entry : headers.entrySet()) {
-                String key = entry.getKey();
-                if (key == null || entry.getValue() == null) continue;
-                // 逐请求头 / 由本方法自己管的，不能照搬
-                if (key.equalsIgnoreCase("Range") || key.equalsIgnoreCase("Host")
-                        || key.equalsIgnoreCase("Accept-Encoding") || key.equalsIgnoreCase("Connection")
-                        || key.equalsIgnoreCase("Content-Length")) continue;
-                connection.setRequestProperty(key, entry.getValue());
+        Request.Builder builder = new Request.Builder().url(target);
+        // ⚠ 不要 gzip：解压后长度对不上，剥壳的 Content-Length 修正会算错。
+        // 手动设 Accept-Encoding 后 OkHttp 不做透明 gzip，语义与旧实现一致。
+        builder.header("Accept-Encoding", "identity");
+        for (Map.Entry<String, String> entry : headers.entrySet()) {
+            String key = entry.getKey();
+            if (key == null || entry.getValue() == null) continue;
+            // 逐请求头 / 由本方法自己管的，不能照搬
+            if (key.equalsIgnoreCase("Range") || key.equalsIgnoreCase("Host")
+                    || key.equalsIgnoreCase("Accept-Encoding") || key.equalsIgnoreCase("Connection")
+                    || key.equalsIgnoreCase("Content-Length")) continue;
+            try {
+                builder.header(key, entry.getValue());
+            } catch (IllegalArgumentException ignored) {
+                // 爬虫给的非法头名/头值跳过即可，不能因此整源播放失败
             }
-            if (!TextUtils.isEmpty(range)) connection.setRequestProperty("Range", range);
-            int code = connection.getResponseCode();
-            if (!isRedirect(code)) return new OpenResult(connection, current);
-            String location = connection.getHeaderField("Location");
-            // 3xx 却没给 Location：跟原实现一致，不跟随，把 3xx 原样交给上层
-            if (TextUtils.isEmpty(location)) return new OpenResult(connection, current);
-            connection.disconnect();
-            if (hop >= MAX_REDIRECTS) throw new IOException("too many redirects: " + target);
-            String next = resolve(current, location);
-            Log.i(TAG, "redirect " + code + " " + current + " -> " + next);
-            current = next;
         }
+        if (!TextUtils.isEmpty(range)) builder.header("Range", range);
+        okhttp3.Response response = OkHttp.player().newCall(builder.build()).execute();
+        String finalUrl = response.request().url().toString();
+        logRedirectChain(response, finalUrl);
+        return new OpenResult(response, finalUrl);
     }
 
-    private static boolean isRedirect(int code) {
-        return code == 301 || code == 302 || code == 303 || code == 307 || code == 308;
+    /** 有重定向时记一行：跳数、每跳状态码、最终域名（不打完整 token 路径）。 */
+    private void logRedirectChain(okhttp3.Response response, String finalUrl) {
+        StringBuilder codes = new StringBuilder();
+        int hops = 0;
+        for (okhttp3.Response prior = response.priorResponse(); prior != null; prior = prior.priorResponse()) {
+            if (hops > 0) codes.insert(0, ',');
+            codes.insert(0, prior.code());
+            hops++;
+        }
+        if (hops == 0) return;
+        Log.i(TAG, "redirect hops=" + hops + " codes=" + codes + " final=" + redact(finalUrl));
+    }
+
+    /** 日志用 URL 脱敏：只留 scheme/域名/扩展名，token 路径不进日志。 */
+    private static String redact(String url) {
+        if (TextUtils.isEmpty(url)) return String.valueOf(url);
+        try {
+            URI uri = URI.create(url);
+            String path = uri.getPath() == null ? "" : uri.getPath();
+            int dot = path.lastIndexOf('.');
+            int slash = path.lastIndexOf('/');
+            String ext = dot > slash ? path.substring(dot) : "";
+            if (uri.getHost() == null) return "<url>";
+            return uri.getScheme() + "://" + uri.getHost() + "/..." + ext;
+        } catch (Throwable e) {
+            return "<url>";
+        }
     }
 
     private static boolean isPlaylistMime(String contentType) {
@@ -448,15 +612,38 @@ public final class MpvHlsProxy extends NanoHTTPD {
         return status == null ? Response.Status.OK : status;
     }
 
-    /** {@link #open} 的结果：最终连接 + 重定向后的最终 URL（playlist 重写的 base）。 */
+    /** {@link #open} 的结果：最终响应 + 重定向后的最终 URL（playlist 重写的 base）。 */
     private static final class OpenResult {
 
-        final HttpURLConnection connection;
+        final okhttp3.Response response;
         final String url;
 
-        OpenResult(HttpURLConnection connection, String url) {
-            this.connection = connection;
+        OpenResult(okhttp3.Response response, String url) {
+            this.response = response;
             this.url = url;
+        }
+    }
+
+    /**
+     * 流关闭时连带关 OkHttp 响应：NanoHTTPD 发送完/客户端断开会关数据流，
+     * 借此释放连接回连接池；不关会把连接一直占着，切源多了就耗尽。
+     */
+    private static final class ClosingInputStream extends FilterInputStream {
+
+        private final okhttp3.Response response;
+
+        ClosingInputStream(InputStream stream, okhttp3.Response response) {
+            super(stream);
+            this.response = response;
+        }
+
+        @Override
+        public void close() throws IOException {
+            try {
+                super.close();
+            } finally {
+                response.close();
+            }
         }
     }
 

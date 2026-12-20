@@ -77,6 +77,12 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
     /** 当前 HLS 代理会话 id；null = 没挂代理。 */
     private String proxySessionId;
 
+    /** 本源是否已因代理路径 IO 失败直连重试过（防来回切换死循环）。 */
+    private boolean proxyDirectRetried;
+
+    /** 下一次 startInternal 跳过代理挂载（直连兜底时用一次即清）。 */
+    private boolean proxyBypassOnce;
+
     // ---------------------------------------------------------------- 智能去广
     // 保留原清单与原时间轴，位置进入代理识别出的广告区间时 seek 到区间末尾
     // （理由见 HlsAdTimeline）。media3 Player.Listener 没有周期位置回调，
@@ -165,6 +171,8 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
     @Override
     public void start(PlaySpec spec, long startPositionMs) {
         this.spec = spec;
+        proxyDirectRetried = false;
+        proxyBypassOnce = false;
         // 切源/新文件：清掉上一源的已跳记录与计划引用，旧区间不得作用到新源。
         adblockSkipState.clear();
         adblockTimelineSeen = null;
@@ -256,14 +264,29 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
         String url = spec.getUrl();
         if (TextUtils.isEmpty(url)) return;
         if (MpvHlsProxy.isProxyUrl(url)) return;
-        if (!isHlsProxyEnabled()) return;
-        if (!isHls(url, spec.getFormat())) return;
+        if (proxyBypassOnce) {
+            proxyBypassOnce = false;
+            Log.i(TAG, "hls proxy bypassed once (direct fallback) format=" + spec.getFormat());
+            return;
+        }
+        if (!isHlsProxyEnabled()) {
+            Log.i(TAG, "hls proxy disabled by " + HLS_PROXY_DISABLE_FILE);
+            return;
+        }
+        if (!isHls(url, spec.getFormat())) {
+            // 挂没挂代理真机日志要能看出来，否则播放失败无从区分直连/代理路径。
+            Log.i(TAG, "hls proxy skipped (not hls) format=" + spec.getFormat());
+            return;
+        }
         detachHlsProxy();
         String proxyUrl = MpvHlsProxy.proxy(url, spec.getHeaders());
-        if (proxyUrl == null) return;
+        if (proxyUrl == null) {
+            Log.w(TAG, "hls proxy unavailable, direct url format=" + spec.getFormat());
+            return;
+        }
         proxySessionId = MpvHlsProxy.sessionIdOf(proxyUrl);
         spec.setUrl(proxyUrl);
-        Log.i(TAG, "hls proxy attached " + url + " -> " + proxyUrl);
+        Log.i(TAG, "hls proxy attached format=" + spec.getFormat() + " -> " + proxyUrl);
     }
 
     private void detachHlsProxy() {
@@ -271,13 +294,25 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
         proxySessionId = null;
     }
 
-    /** 只在明确是 HLS 时才改道；拿不准就不动（宁可少修，不可误伤）。 */
+    /**
+     * 只在明确是 HLS 时才改道；拿不准就不动（宁可少修，不可误伤）。
+     *
+     * <p>format 是爬虫给的，取值不止 media3 的 {@code application/x-mpegURL}，
+     * 还有 {@code application/vnd.apple.mpegurl} 等变体，只精确匹配一种会漏挂
+     * 代理（漏挂时 mpv 直连、去广与剥壳都失效）。URL 侧除结尾 .m3u8/.m3u 外，
+     * 还认路径中间的 {@code .m3u8/}（path-info 形式）与 fragment。</p>
+     */
     private static boolean isHls(String url, String format) {
-        if (MimeTypes.APPLICATION_M3U8.equals(format)) return true;
+        if (!TextUtils.isEmpty(format)) {
+            String lowerFormat = format.toLowerCase(Locale.US);
+            if (lowerFormat.contains("mpegurl") || lowerFormat.contains("m3u8")) return true;
+        }
         String lower = url.toLowerCase(Locale.US);
         int query = lower.indexOf('?');
         if (query >= 0) lower = lower.substring(0, query);
-        return lower.endsWith(".m3u8") || lower.endsWith(".m3u");
+        int fragment = lower.indexOf('#');
+        if (fragment >= 0) lower = lower.substring(0, fragment);
+        return lower.endsWith(".m3u8") || lower.endsWith(".m3u") || lower.contains(".m3u8/");
     }
 
     private static boolean isHlsProxyEnabled() {
@@ -314,7 +349,20 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
     }
 
     private ErrorAction retryHls() {
-        if (spec == null || MimeTypes.APPLICATION_M3U8.equals(spec.getFormat())) return ErrorAction.FATAL;
+        if (spec == null) return ErrorAction.FATAL;
+        // 代理路径 IO 失败先直连兜底一次：代理是锦上添花（剥壳/去广），
+        // 它这条链路坏了（上游抓取异常等）不能把本来能直连播的源判死刑；
+        // mpv/ffmpeg 自己会跟重定向并按最终 URL 解析相对分片。
+        // 只兜底一次，防代理↔直连来回切换死循环。
+        if (proxySessionId != null && !proxyDirectRetried) {
+            proxyDirectRetried = true;
+            proxyBypassOnce = true;
+            detachHlsProxy();
+            Log.w(TAG, "hls proxy io error, retry direct once format=" + spec.getFormat());
+            startInternal(player.getCurrentPosition());
+            return ErrorAction.RECOVERED;
+        }
+        if (MimeTypes.APPLICATION_M3U8.equals(spec.getFormat())) return ErrorAction.FATAL;
         spec.setFormat(MimeTypes.APPLICATION_M3U8);
         startInternal(player.getCurrentPosition());
         return ErrorAction.RECOVERED;
