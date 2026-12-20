@@ -13,6 +13,8 @@ import com.fongmi.android.tv.utils.ResUtil;
 
 public final class PlaybackAction {
 
+    private static final float SPEED_ADJUSTMENT = 0.25f;
+
     public static void setPlaybackMode(PlayerManager player, TextView engine, TextView decode) {
         setText(engine, getEngineText(player));
         setText(decode, getDecodeText(player));
@@ -20,6 +22,13 @@ public final class PlaybackAction {
 
     public static float toggleSpeed(PlayerManager player, TextView view) {
         float speed = player.toggleSpeed();
+        showSpeedHint(view, speed);
+        return speed;
+    }
+
+    public static float adjustSpeed(PlayerManager player, TextView view, boolean increase) {
+        float adjustment = increase ? SPEED_ADJUSTMENT : -SPEED_ADJUSTMENT;
+        float speed = player.setSpeed(player.getSpeed() + adjustment);
         showSpeedHint(view, speed);
         return speed;
     }
@@ -52,8 +61,8 @@ public final class PlaybackAction {
     }
 
     private static void setSpeedHint(TextView view, float speed) {
-        view.setAlpha(1.0f);
         view.animate().cancel();
+        view.setAlpha(1.0f);
         view.setVisibility(View.VISIBLE);
         view.setText(ResUtil.getString(R.string.play_speed_hint, SpeedSetting.format(speed)));
     }

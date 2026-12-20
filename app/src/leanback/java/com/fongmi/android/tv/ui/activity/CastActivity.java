@@ -123,6 +123,8 @@ public class CastActivity extends PlaybackActivity implements CustomKeyDownVod.L
         mBinding.control.action.video.setOnClickListener(this::onTrack);
         mBinding.control.action.scale.setOnClickListener(view -> onScale());
         mBinding.control.action.speed.setOnClickListener(view -> onSpeed());
+        mBinding.control.action.speed.setUpListener(this::onSpeedAdd);
+        mBinding.control.action.speed.setDownListener(this::onSpeedSub);
         mBinding.control.action.reset.setOnClickListener(view -> onReset());
         mBinding.control.action.player.setOnClickListener(view -> onPlayer());
         mBinding.control.action.decode.setOnClickListener(view -> onDecode());
@@ -185,6 +187,14 @@ public class CastActivity extends PlaybackActivity implements CustomKeyDownVod.L
     private void onSpeed() {
         SpeedSettingDialog.create().player(player()).show(this);
         hideControl();
+    }
+
+    private void onSpeedAdd() {
+        PlaybackAction.adjustSpeed(player(), mBinding.widget.message, true);
+    }
+
+    private void onSpeedSub() {
+        PlaybackAction.adjustSpeed(player(), mBinding.widget.message, false);
     }
 
     private boolean onSpeedLong() {
