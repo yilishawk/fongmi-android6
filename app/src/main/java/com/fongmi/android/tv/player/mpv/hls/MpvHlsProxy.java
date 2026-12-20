@@ -14,8 +14,10 @@ import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -42,6 +44,10 @@ import fi.iki.elonen.NanoHTTPD;
  * <p>⚠ 与 a6 的差异：a6 的 {@code MpvHlsProxy} 有 2440 行（多码率变体、byterange、广告解析、统计）。
  * 本类只做最小可用：<b>不支持对带 Range 的请求剥壳</b> —— 那类请求一律原样透传
  * （剥壳会打乱字节偏移，强行做会把正确性搞坏）。</p>
+ *
+ * <p>智能去广：重写 media playlist 时顺带用 {@link HlsAdTimeline#detect} 识别广告区间
+ * 并记在会话里，引擎经 {@link #adTimeline(String)} 取计划后 seek 跳过。
+ * 清单本身<b>不删片、不改时间轴</b>，理由见 {@link HlsAdTimeline} 类注释。</p>
  *
  * <p>⚠ 回滚：删掉本类与 {@link MpvHlsSegmentContentPolicy}，并去掉
  * {@code MpvPlayerEngine.startInternal()} 里的代理挂载那一行（见该处注释）。</p>
@@ -90,6 +96,29 @@ public final class MpvHlsProxy extends NanoHTTPD {
     public static void release(String sessionId) {
         MpvHlsProxy server = instance;
         if (server != null && sessionId != null) server.sessions.remove(sessionId);
+    }
+
+    /**
+     * 取会话当前生效的去广计划；无计划/不确定时返回 {@link HlsAdTimeline#NONE}。
+     *
+     * <p>入口就是 media playlist 时用其直接计划；入口是主清单时，mpv 实际取到的
+     * 视频变体清单各自有计划——无法确定当前变体时，只有所有已取到变体的切点
+     * 完全一致才采用，不一致就保守放弃，绝不拿另一路清单的区间去跳。</p>
+     */
+    public static HlsAdTimeline adTimeline(String sessionId) {
+        MpvHlsProxy server = instance;
+        if (server == null || sessionId == null) return HlsAdTimeline.NONE;
+        Session session = server.sessions.get(sessionId);
+        if (session == null) return HlsAdTimeline.NONE;
+        synchronized (session) {
+            if (session.directTimeline != null) return session.directTimeline;
+            HlsAdTimeline candidate = null;
+            for (HlsAdTimeline timeline : session.variantTimelines.values()) {
+                if (candidate == null) candidate = timeline;
+                else if (!candidate.sameCuts(timeline)) return HlsAdTimeline.NONE;
+            }
+            return candidate == null ? HlsAdTimeline.NONE : candidate;
+        }
     }
 
     /** 从代理 URL 里取回 session id（给调用方做释放用）。 */
@@ -170,7 +199,7 @@ public final class MpvHlsProxy extends NanoHTTPD {
         // ---- playlist：Content-Type 优先 ----
         if (isPlaylistMime(contentType)) {
             String text = readAll(stream, PLAYLIST_MAX_BYTES);
-            return playlistResponse(finalUrl, text, id);
+            return playlistResponse(session, finalUrl, text, id, target.equals(session.url));
         }
 
         // ---- 读开头：既用于 playlist 兜底判断，也用于剥壳探测 ----
@@ -179,7 +208,7 @@ public final class MpvHlsProxy extends NanoHTTPD {
 
         // ---- playlist 兜底：上游 Content-Type 报错时靠内容认 ----
         if (looksLikePlaylist(headText)) {
-            return playlistResponse(finalUrl, headText + readAll(stream, PLAYLIST_MAX_BYTES), id);
+            return playlistResponse(session, finalUrl, headText + readAll(stream, PLAYLIST_MAX_BYTES), id, target.equals(session.url));
         }
 
         // ---- 带 Range 的分片：原样透传（剥壳会打乱偏移） ----
@@ -207,11 +236,68 @@ public final class MpvHlsProxy extends NanoHTTPD {
         return newChunkedResponse(toStatus(code), mimeOf(contentType), body);
     }
 
-    private Response playlistResponse(String playlistUrl, String text, String id) {
+    private Response playlistResponse(Session session, String playlistUrl, String text, String id, boolean entry) {
+        analyzeAdblock(session, playlistUrl, text, entry);
         String rewritten = rewritePlaylist(playlistUrl, text, id);
         byte[] bytes = rewritten.getBytes(StandardCharsets.UTF_8);
         Log.i(TAG, "playlist rewritten bytes=" + text.length() + " -> " + bytes.length + " url=" + playlistUrl);
         return newFixedLengthResponse(Response.Status.OK, PLAYLIST_MIME, new ByteArrayInputStream(bytes), bytes.length);
+    }
+
+    // ------------------------------------------------------------------ 智能去广计划
+
+    /**
+     * 记录去广计划：主清单只登记变体/独立 rendition 的地址，media playlist
+     * 才做广告识别。独立音频/字幕/I-frame 清单不得覆盖视频计划；主清单已见
+     * 而地址又不在变体表里的 media playlist 来源不明，同样不采信。
+     * 任何异常静默放弃计划，不影响清单重写与播放。
+     */
+    private void analyzeAdblock(Session session, String playlistUrl, String text, boolean entry) {
+        try {
+            if (!looksLikePlaylist(text)) return;
+            synchronized (session) {
+                if (text.contains("#EXT-X-STREAM-INF:")) {
+                    session.masterSeen = true;
+                    boolean variantNext = false;
+                    for (String raw : text.split("\n", -1)) {
+                        String line = raw.trim();
+                        if (line.startsWith("#EXT-X-STREAM-INF:")) {
+                            variantNext = true;
+                        } else if (line.startsWith("#EXT-X-MEDIA:") || line.startsWith("#EXT-X-I-FRAME-STREAM-INF:")) {
+                            String uri = uriAttribute(line);
+                            if (uri != null) session.renditionUrls.add(resolve(playlistUrl, uri));
+                            variantNext = false;
+                        } else if (variantNext && !line.isEmpty() && !line.startsWith("#")) {
+                            session.declaredVariants.add(resolve(playlistUrl, line));
+                            variantNext = false;
+                        }
+                    }
+                    return;
+                }
+                if (session.renditionUrls.contains(playlistUrl)) return;
+                boolean declaredVariant = session.declaredVariants.contains(playlistUrl);
+                if (!declaredVariant && !entry && session.masterSeen) return;
+                HlsAdTimeline timeline = HlsAdTimeline.detect(text, playlistUrl);
+                if (declaredVariant) session.variantTimelines.put(playlistUrl, timeline);
+                else session.directTimeline = timeline;
+                if (!timeline.isEmpty()) {
+                    Log.i(TAG, "adblock planned ranges=" + timeline.rangeCount()
+                            + " cuts=" + timeline.describe() + " reason=" + timeline.reason()
+                            + " url=" + playlistUrl);
+                }
+            }
+        } catch (Throwable e) {
+            Log.w(TAG, "adblock analyze failed, keep original playback", e);
+        }
+    }
+
+    /** 取标签里的 {@code URI="..."} 属性值；没有返回 null。 */
+    private static String uriAttribute(String line) {
+        int index = line.indexOf("URI=\"");
+        if (index < 0) return null;
+        int start = index + 5;
+        int end = line.indexOf('"', start);
+        return end < 0 ? null : line.substring(start, end);
     }
 
     // ------------------------------------------------------------------ upstream
@@ -378,6 +464,12 @@ public final class MpvHlsProxy extends NanoHTTPD {
 
         final String url;
         final Map<String, String> headers;
+        // 去广计划（访问须 synchronized(this)，代理在多线程 serve）：
+        final Set<String> declaredVariants = new HashSet<>();
+        final Set<String> renditionUrls = new HashSet<>();
+        final Map<String, HlsAdTimeline> variantTimelines = new HashMap<>();
+        HlsAdTimeline directTimeline;
+        boolean masterSeen;
 
         Session(String url, Map<String, String> headers) {
             this.url = url;

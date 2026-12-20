@@ -1,5 +1,7 @@
 package com.fongmi.android.tv.player.mpv;
 
+import android.os.Handler;
+import android.os.Looper;
 import android.text.TextUtils;
 import android.util.Log;
 
@@ -16,7 +18,9 @@ import com.fongmi.android.tv.player.effect.PlayerEffect;
 import com.fongmi.android.tv.player.engine.PlayerEngine;
 import com.fongmi.android.tv.player.media.MediaItemFactory;
 import com.fongmi.android.tv.player.media.PlaySpec;
+import com.fongmi.android.tv.player.mpv.hls.HlsAdTimeline;
 import com.fongmi.android.tv.player.mpv.hls.MpvHlsProxy;
+import com.fongmi.android.tv.setting.Setting;
 import com.github.catvod.utils.Path;
 
 import java.util.Locale;
@@ -73,6 +77,28 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
     /** 当前 HLS 代理会话 id；null = 没挂代理。 */
     private String proxySessionId;
 
+    // ---------------------------------------------------------------- 智能去广
+    // 保留原清单与原时间轴，位置进入代理识别出的广告区间时 seek 到区间末尾
+    // （理由见 HlsAdTimeline）。media3 Player.Listener 没有周期位置回调，
+    // 故用主线程 Handler 轮询；只查短区间列表，不新增解码/网络开销。
+    private static final long ADBLOCK_CHECK_INTERVAL_MS = 250;
+
+    private final Handler adblockHandler = new Handler(Looper.getMainLooper());
+    private final HlsAdTimeline.SkipState adblockSkipState = new HlsAdTimeline.SkipState();
+    private HlsAdTimeline adblockTimelineSeen;
+    /** 本引擎刚发出的去广 seek 目标；用于区分用户手动 seek。-1 = 无。 */
+    private long adblockSeekTargetMs = -1;
+    private boolean adblockChecking;
+
+    private final Runnable adblockCheck = new Runnable() {
+        @Override
+        public void run() {
+            if (!adblockChecking) return;
+            checkAdblock();
+            adblockHandler.postDelayed(this, ADBLOCK_CHECK_INTERVAL_MS);
+        }
+    };
+
     public MpvPlayerEngine(int decode, Player.Listener listener) {
         this.player = MpvUtil.buildPlayer(decode, listener);
         this.provider = new MpvErrorMessageProvider();
@@ -107,6 +133,7 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
 
     @Override
     public void release() {
+        stopAdblockCheck();
         detachHlsProxy();
         player.removeListener(this);
         player.setAudioOutputListener(null);
@@ -138,7 +165,68 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
     @Override
     public void start(PlaySpec spec, long startPositionMs) {
         this.spec = spec;
+        // 切源/新文件：清掉上一源的已跳记录与计划引用，旧区间不得作用到新源。
+        adblockSkipState.clear();
+        adblockTimelineSeen = null;
+        adblockSeekTargetMs = -1;
         startInternal(startPositionMs);
+        startAdblockCheck();
+    }
+
+    private void startAdblockCheck() {
+        if (adblockChecking) return;
+        adblockChecking = true;
+        adblockHandler.postDelayed(adblockCheck, ADBLOCK_CHECK_INTERVAL_MS);
+    }
+
+    private void stopAdblockCheck() {
+        adblockChecking = false;
+        adblockHandler.removeCallbacks(adblockCheck);
+        adblockSkipState.clear();
+        adblockTimelineSeen = null;
+        adblockSeekTargetMs = -1;
+    }
+
+    /**
+     * 位置命中广告区间则精确 seek 到区间末尾。起播位置/用户拖动落入广告
+     * 也由这里兜住（计划就绪后首次检查即跳）。开关关闭时不跳——播放中
+     * 关掉开关，后续区间恢复正常播放。任何异常静默退回正常播放。
+     */
+    private void checkAdblock() {
+        try {
+            if (proxySessionId == null || !Setting.isAdblock()) return;
+            if (player.getPlaybackState() != Player.STATE_READY) return;
+            HlsAdTimeline timeline = MpvHlsProxy.adTimeline(proxySessionId);
+            if (timeline != adblockTimelineSeen) {
+                // 计划变化（如切码率后变体计划不同）：旧的已跳记录作废。
+                adblockTimelineSeen = timeline;
+                adblockSkipState.clear();
+            }
+            if (timeline.isEmpty()) return;
+            long positionMs = player.getCurrentPosition();
+            long targetMs = adblockSkipState.nextTargetMs(timeline, positionMs);
+            if (targetMs <= positionMs) return;
+            adblockSeekTargetMs = targetMs;
+            Log.i(TAG, "adblock skip " + positionMs + " -> " + targetMs + " reason=" + timeline.reason());
+            player.seekTo(targetMs);
+        } catch (Throwable e) {
+            Log.w(TAG, "adblock check failed, keep original playback", e);
+        }
+    }
+
+    @Override
+    public void onPositionDiscontinuity(@NonNull Player.PositionInfo oldPosition,
+                                        @NonNull Player.PositionInfo newPosition, int reason) {
+        // 用户手动 seek（含拖回已跳过的广告）后重置已跳记录，使落入广告
+        // 仍能再次跳过；本引擎自己的去广 seek 落点接近目标，不重置，
+        // 否则旧位置事件会反复触发同一区间。
+        if (reason != Player.DISCONTINUITY_REASON_SEEK) return;
+        if (adblockSeekTargetMs >= 0 && Math.abs(newPosition.positionMs - adblockSeekTargetMs) <= 2000) {
+            adblockSeekTargetMs = -1;
+            return;
+        }
+        adblockSeekTargetMs = -1;
+        adblockSkipState.clear();
     }
 
     private void startInternal(long startPositionMs) {
@@ -207,6 +295,7 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
 
     @Override
     public void stop() {
+        stopAdblockCheck();
         player.stop();
     }
 
