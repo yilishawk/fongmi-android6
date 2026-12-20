@@ -122,12 +122,12 @@ public class Util {
     }
 
     public static String clean(String text) {
-        if (!text.contains("<")) return text;
-        StringBuilder sb = new StringBuilder();
+        if (!text.contains("<")) return text.trim();
         // 同 Vod.getName()：Html.fromHtml(String,int) 是 API 24 重载，minSdk=23 上会崩。
-        text = HtmlCompat.fromHtml(text, HtmlCompat.FROM_HTML_MODE_LEGACY).toString().replace("\u00A0", " ").replace("\u3000", " ");
-        for (String line : text.split("\\r?\\n")) sb.append(line.trim()).append("\n");
-        return substring(sb.toString()).trim();
+        text = HtmlCompat.fromHtml(text, HtmlCompat.FROM_HTML_MODE_LEGACY).toString().replace('\u00A0', ' ').replace('\u3000', ' ');
+        StringBuilder sb = new StringBuilder();
+        for (String line : text.split("\\r?\\n")) sb.append(line.trim()).append('\n');
+        return sb.toString().trim();
     }
 
     public static String getAndroidId() {

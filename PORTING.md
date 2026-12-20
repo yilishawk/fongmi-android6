@@ -5,7 +5,7 @@
 - 分档为按标题与已知依赖的初分：A=小修复候选，B=功能/UI 需评估，C=架构/依赖/运行时整批评估，D=跳过。移植每个提交前仍须看 diff，确认不依赖 2026-10-19 的模块化运行时架构、不引入 API 24+ 调用。
 
 
-## 已移植（6）
+## 已移植（13）
 
 | # | 日期 | 上游 SHA | 标题 | 备注 |
 |---|---|---|---|---|
@@ -15,34 +15,34 @@
 | 123 | 2026-11-20 | `b5bdc7b` | Separate playback artwork from history posters | 2026-12-18 已进 main |
 | 131 | 2026-11-28 | `0a74906` | Disable automatic gzip in the local HTTP server | 2026-12-18 已进 main |
 | 137 | 2026-12-01 | `8e8c54f` | Resolve relative VOD cover URLs | 2026-12-18 已进 main |
+| 39 | 2026-10-22 | `b8f9032` | Restore per-station live channel history | 2026-12-20 核对：b6 从未引入 mRestoreChannel/findChannelPosition，已是修复后状态，无需改代码 |
+| 56 | 2026-10-25 | `27f07e2` | Fix filter scroll | 2026-12-20 核对：b6 已等价（dialog_filter.xml 已是 RecyclerView 且无 nestedScrollingEnabled），无需改代码 |
+| 86 | 2026-10-31 | `0c12562` | Fix folder filtering and preserve navigation state | 2026-12-20 第一批移植（取代 2e6916b 的清回退栈做法） |
+| 100 | 2026-11-05 | `9aad1f0` | Restore app casting playback progress | 2026-12-20 第一批移植接收端（cast intent 带 history + takeCastHistory）；发送端 CastDialog 上游已重构为 DeviceDialog 体系，b6 结构不同，未移植该部分 |
+| 103 | 2026-11-05 | `e13c4a5` | Restore browser client tracking when playback service rebinds | 2026-12-20 第一批移植 |
+| 134 | 2026-11-29 | `ee8ea55` | Trim leading and trailing whitespace in VOD descriptions | 2026-12-20 第一批移植（保留 b6 的 HtmlCompat API 23 适配） |
+| 202 | 2026-12-13 | `38f3dcf` | Prevent static wallpapers from starting video playback | 2026-12-20 第一批移植 |
 
-## A-小修复候选（23）
+## A-小修复候选（16）
 
 | # | 日期 | 上游 SHA | 标题 | 备注 |
 |---|---|---|---|---|
 | 24 | 2026-10-20 | `edb5d75` | Stabilize playback cards and separate media headings | 标题为修复类，移植前仍须看 diff 是否依赖 10-19 架构 |
 | 27 | 2026-10-20 | `c344c8a` | Fix web refresh, return navigation and playback details | 标题为修复类，移植前仍须看 diff 是否依赖 10-19 架构 |
 | 34 | 2026-10-21 | `1ea1313` | Avoid copying selected files before playback | 标题为修复类，移植前仍须看 diff 是否依赖 10-19 架构 |
-| 39 | 2026-10-22 | `b8f9032` | Restore per-station live channel history | 标题为修复类，移植前仍须看 diff 是否依赖 10-19 架构 |
-| 56 | 2026-10-25 | `27f07e2` | Fix filter scroll | 标题为修复类，移植前仍须看 diff 是否依赖 10-19 架构 |
 | 59 | 2026-10-26 | `b7fc366` | Fix shared dialog styling and D-pad scrolling | 依赖上游 279a74d 的 spider 对话框，须与之一起评估 |
 | 66 | 2026-10-28 | `8ec75c1` | Restore local subtitle discovery and VTT upload support | 标题为修复类，移植前仍须看 diff 是否依赖 10-19 架构 |
-| 70 | 2026-10-30 | `a666d5e` | Fix API 24 compatibility and share failed future creation | 与 API 23 适配直接相关，优先看；注意上游只保证到 24 |
-| 75 | 2026-10-30 | `346f59e` | Coalesce TV seek keys and cancel stale seek sessions | 标题为修复类，移植前仍须看 diff 是否依赖 10-19 架构 |
-| 81 | 2026-10-31 | `1687c8c` | Cancel pending TV key seeks when controls take over | 标题为修复类，移植前仍须看 diff 是否依赖 10-19 架构 |
-| 84 | 2026-10-31 | `506e7cb` | Handle null cache refresh rejections | 标题为修复类，移植前仍须看 diff 是否依赖 10-19 架构 |
-| 86 | 2026-10-31 | `0c12562` | Fix folder filtering and preserve navigation state | 标题为修复类，移植前仍须看 diff 是否依赖 10-19 架构 |
+| 70 | 2026-10-30 | `a666d5e` | Fix API 24 compatibility and share failed future creation | 延期：9 个文件里 8 个在 b6 不存在（catvod Net/Runtime/Task/PackageAbi 等属 10-19 模块化架构），b6 无对应 failedFuture 越界点，待 C 档整批评估 |
+| 75 | 2026-10-30 | `346f59e` | Coalesce TV seek keys and cancel stale seek sessions | 延期：依赖上游 SeekInput/LiveInput/VodInput，b6 无此输入层，待与播放控制架构一起评估 |
+| 81 | 2026-10-31 | `1687c8c` | Cancel pending TV key seeks when controls take over | 延期：同 346f59e，依赖 SeekInput |
+| 84 | 2026-10-31 | `506e7cb` | Handle null cache refresh rejections | 延期：quickjs net.js 在 b6 不存在（内置 quickjs 资产结构不同），待爬虫层整批评估 |
 | 93 | 2026-11-01 | `aaae92b` | Fix source resolution and native BT playback lifecycle | 涉及原生 BT/迅雷生命周期，移植前核对现有 thunder 模块 |
-| 100 | 2026-11-05 | `9aad1f0` | Restore app casting playback progress | 标题为修复类，移植前仍须看 diff 是否依赖 10-19 架构 |
 | 101 | 2026-11-05 | `b8beb5d` | Fix playback state and ownership restoration | 标题为修复类，移植前仍须看 diff 是否依赖 10-19 架构 |
-| 103 | 2026-11-05 | `e13c4a5` | Restore browser client tracking when playback service rebinds | 依赖上游网页遥控架构，须确认 b6 是否有对应代码 |
 | 127 | 2026-11-24 | `2c7eab8` | Restore TV speed adjustment and remember VOD speed | 标题为修复类，移植前仍须看 diff 是否依赖 10-19 架构 |
-| 134 | 2026-11-29 | `ee8ea55` | Trim leading and trailing whitespace in VOD descriptions | 标题为修复类，移植前仍须看 diff 是否依赖 10-19 架构 |
-| 202 | 2026-12-13 | `38f3dcf` | Prevent static wallpapers from starting video playback | 标题为修复类，移植前仍须看 diff 是否依赖 10-19 架构 |
 | 207 | 2026-12-14 | `0cd4d41` | Cancel stale seek gestures when playback sources change | 标题为修复类，移植前仍须看 diff 是否依赖 10-19 架构 |
-| 223 | 2026-12-17 | `1b30232` | Fix VOD replay and repeat skipping | 标题为修复类，移植前仍须看 diff 是否依赖 10-19 架构 |
-| 231 | 2026-12-17 | `bc8111d` | Fix TV mpv.conf directional focus | 标题为修复类，移植前仍须看 diff 是否依赖 10-19 架构 |
-| 234 | 2026-12-17 | `fd69c90` | Fix fullscreen casting and DLNA discovery | 标题为修复类，移植前仍须看 diff 是否依赖 10-19 架构 |
+| 223 | 2026-12-17 | `1b30232` | Fix VOD replay and repeat skipping | 延期：依赖新版 VodPlaybackController（onPlaybackSeek/getNativeSkipPlayer 等），b6 控制器结构已分叉 |
+| 231 | 2026-12-17 | `bc8111d` | Fix TV mpv.conf directional focus | 延期：b6 设置页布局顺序与上游不同（无 output/danmaku 行），上游焦点 bug 在 b6 未确认存在 |
+| 234 | 2026-12-17 | `fd69c90` | Fix fullscreen casting and DLNA discovery | 延期：上游 CastDialog 已是 DeviceDialog 体系，b6 仍是旧 BaseBottomSheetDialog 结构，待投放模块整批评估 |
 
 ## B-需评估（92）
 
