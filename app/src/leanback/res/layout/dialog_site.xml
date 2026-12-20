@@ -10,12 +10,11 @@
     <com.fongmi.android.tv.ui.custom.CustomRecyclerView
         android:id="@+id/recycler"
         android:layout_width="0dp"
-        android:layout_height="match_parent"
+        android:layout_height="264dp"
         android:layout_weight="1"
         android:clipChildren="false"
         android:clipToPadding="false"
         android:overScrollMode="never"
-        app:maxHeight="264dp"
         tools:itemCount="5"
         tools:listitem="@layout/adapter_site" />
 

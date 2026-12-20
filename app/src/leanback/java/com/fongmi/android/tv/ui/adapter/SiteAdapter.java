@@ -21,6 +21,7 @@ public class SiteAdapter extends RecyclerView.Adapter<SiteAdapter.ViewHolder> {
     private final OnClickListener listener;
     private final List<Site> mItems;
     private int type;
+    private final int siteMode = Setting.getSiteMode();
 
     public SiteAdapter(OnClickListener listener) {
         this.listener = listener;
@@ -74,7 +75,7 @@ public class SiteAdapter extends RecyclerView.Adapter<SiteAdapter.ViewHolder> {
         holder.binding.check.setVisibility(type == 0 ? View.GONE : View.VISIBLE);
         holder.binding.getRoot().setOnLongClickListener(v -> setLongListener(item));
         holder.binding.getRoot().setOnClickListener(v -> setListener(item, position));
-        holder.binding.text.setGravity(Setting.getSiteMode() == 0 ? Gravity.CENTER : Gravity.START);
+        holder.binding.text.setGravity(siteMode == 0 ? Gravity.CENTER : Gravity.START);
     }
 
     private boolean getChecked(Site item) {

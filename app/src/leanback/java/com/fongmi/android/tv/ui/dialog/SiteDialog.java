@@ -140,6 +140,7 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
     @Override
     public void onStart() {
         super.onStart();
+        if (getDialog() != null && getDialog().getWindow() != null) getDialog().getWindow().setWindowAnimations(0);
         if (adapter.getItemCount() == 0) dismiss();
         else setWidth();
     }
