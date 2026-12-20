@@ -89,6 +89,10 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
     private SiteViewModel mViewModel;
     private Result mResult;
     private Clock mClock;
+    // 冷启动自动进点播的一次性标志：只在首次启动、homeContent 第一次结果到达时消费。
+    // 消费后无论是否跳转都不再自动跳——从点播返回、刷新、切站/换配置后用户应留在 Home，
+    // 否则每次回 Home 都被弹回点播，历史/直播/搜索/设置就够不着了。
+    private boolean mAutoVodPending;
 
     private Site getHome() {
         return VodConfig.get().getHome();
@@ -106,6 +110,8 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        // 外部 intent（推送/打开文件/搜索）优先，取消尚未发生的自动进点播。
+        if (isExternalAction(intent)) mAutoVodPending = false;
         checkAction(intent);
     }
 
@@ -117,6 +123,9 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
 
     @Override
     protected void initView(Bundle savedInstanceState) {
+        // 仅冷启动（无保存状态）且非外部 intent 启动时，才自动进当前爬虫的点播界面；
+        // 进程/旋转重建时 savedInstanceState 非空，保守不跳，避免重建后莫名弹进点播。
+        mAutoVodPending = savedInstanceState == null && !isExternalAction(getIntent());
         mResult = Result.empty();
         mClock = Clock.create(mBinding.clock);
         mBinding.progressLayout.showProgress();
@@ -141,6 +150,12 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
                 if (mPresenter.isDelete()) setHistoryDelete(false);
             }
         });
+    }
+
+    private boolean isExternalAction(Intent intent) {
+        if (intent == null) return false;
+        String action = intent.getAction();
+        return Intent.ACTION_SEND.equals(action) || Intent.ACTION_VIEW.equals(action) || Intent.ACTION_SEARCH.equals(action);
     }
 
     private void checkAction(Intent intent) {
@@ -181,6 +196,7 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
             mAdapter.remove("progress");
             addVideo(mResult = result);
             Cache.clear().put(result);
+            autoVod(result);
         });
     }
 
@@ -248,6 +264,17 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
         if (hasItem) mAdapter.removeItems(index, mAdapter.size() - index);
         if (gone) mAdapter.add("progress");
         mViewModel.homeContent();
+    }
+
+    // 冷启动直达当前爬虫的点播分类界面，效果等同用户点了「点播」。
+    // 第一次结果到达即消费标志：types 为空（源无分类/加载失败）就留在 Home 方便换源，
+    // 之后的刷新、切站重加载一律不再自动跳。Home 不 finish，返回键仍回 Home。
+    private void autoVod(Result result) {
+        if (!mAutoVodPending) return;
+        mAutoVodPending = false;
+        if (result == null || result.getTypes().isEmpty()) return;
+        if (isFinishing() || isDestroyed()) return;
+        VodActivity.start(this, result);
     }
 
     private void addVideo(Result result) {
@@ -329,6 +356,8 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
                 setFunc();
                 break;
             case BOOT:
+                // 开机进直播优先：取消自动进点播，避免从直播返回 Home 时又被弹进点播。
+                mAutoVodPending = false;
                 LiveActivity.start(this);
                 break;
         }
