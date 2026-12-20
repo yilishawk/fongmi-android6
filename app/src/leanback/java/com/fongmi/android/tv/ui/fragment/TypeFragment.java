@@ -55,6 +55,7 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
     private List<Filter> mFilters;
     private boolean headerVisible;
     private boolean filterVisible;
+    private boolean loading;
 
     public static TypeFragment newInstance(String key, String typeId, Style style, HashMap<String, String> extend, boolean folder) {
         Bundle args = new Bundle();
@@ -163,10 +164,18 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
     }
 
     private void getVideo(String typeId, String page) {
+        loading = true;
         mViewModel.categoryContent(getKey(), typeId, page, true, mExtends);
     }
 
+    // 页签切回已缓存的分类时调用：列表为空且不在加载中就补一次加载，
+    // 避免切回时只剩空网格（首次加载失败/被隐藏期间结果丢失等）。
+    public void ensureContent() {
+        if (mAdapter != null && mAdapter.size() == 0 && !loading) getVideo();
+    }
+
     private void setAdapter(Result result) {
+        loading = false;
         boolean first = mScroller.first();
         boolean flag = mExtends.isEmpty();
         int size = result.getList().size();
@@ -286,7 +295,10 @@ public class TypeFragment extends BaseFragment implements CustomScroller.Callbac
         } else {
             if (headerVisible) mBinding.recycler.showHeader();
             else mBinding.recycler.hideHeader();
-            mBinding.recycler.requestFocus();
+            // 页签切换（右→左切回已缓存分类）时不抢焦点：焦点留在页签上，
+            // 只有用户按 Down 才进网格。文件夹返回等场景照常聚焦。
+            FolderFragment parent = getParentFragment() instanceof FolderFragment ? (FolderFragment) getParentFragment() : null;
+            if (parent == null || !parent.isTabSwitching()) mBinding.recycler.requestFocus();
         }
     }
 

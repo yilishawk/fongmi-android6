@@ -46,6 +46,12 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
         if (activity instanceof SiteListener) listener = (SiteListener) activity;
     }
 
+    // 同步弹出：不等 FragmentManager 异步队列，遥控确认后立刻显示。
+    public void showNow(FragmentActivity activity) {
+        if (activity instanceof SiteListener) listener = (SiteListener) activity;
+        showNow(activity.getSupportFragmentManager(), null);
+    }
+
     private boolean list() {
         return Setting.getSiteMode() == 0 || adapter.getItemCount() < GRID_COUNT;
     }

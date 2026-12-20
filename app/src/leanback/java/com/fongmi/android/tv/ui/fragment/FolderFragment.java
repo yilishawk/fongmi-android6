@@ -26,6 +26,7 @@ public class FolderFragment extends BaseFragment {
 
     private FragmentFolderBinding mBinding;
     private Class mType;
+    private boolean tabSwitching;
 
     public static FolderFragment newInstance(String key, Class type) {
         Bundle args = new Bundle();
@@ -85,6 +86,20 @@ public class FolderFragment extends BaseFragment {
     public void toggleFilter(boolean visible) {
         if (visible && !Cache.get(getType()).isEmpty()) getChildFragmentManager().popBackStackImmediate(null, FragmentManager.POP_BACK_STACK_INCLUSIVE);
         Optional.ofNullable(getChild()).ifPresent(f -> f.toggleFilter(visible));
+    }
+
+    // 页签切换 show 本 fragment 时置位：子 TypeFragment 的 onHiddenChanged
+    // 不要把焦点抢进海报网格，焦点必须留在页签上（文件夹返回时不置位）。
+    public void setTabSwitching(boolean tabSwitching) {
+        this.tabSwitching = tabSwitching;
+    }
+
+    public boolean isTabSwitching() {
+        return tabSwitching;
+    }
+
+    public void ensureContent() {
+        Optional.ofNullable(getChild()).ifPresent(TypeFragment::ensureContent);
     }
 
     public void onRefresh() {

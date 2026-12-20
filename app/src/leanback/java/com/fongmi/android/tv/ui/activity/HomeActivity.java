@@ -252,9 +252,30 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
             mCategoryFragments.put(type.getTypeId(), fragment);
             ft.add(R.id.categoryContainer, fragment);
         } else if (fragment.isHidden()) {
+            fragment.setTabSwitching(true);
             ft.show(fragment);
         }
         ft.commitNowAllowingStateLoss();
+        fragment.setTabSwitching(false);
+        fragment.ensureContent();
+        restoreTabFocus();
+    }
+
+    // 页签切换后焦点必须留在页签行：若被分类网格抢走（已缓存 fragment
+    // show 时的 onHiddenChanged 等），立刻还给页签。用户按 Down 进内容
+    // 不经过这里，不受影响。
+    private void restoreTabFocus() {
+        mBinding.tabs.post(() -> {
+            View focus = getCurrentFocus();
+            if (focus != null && isDescendant(focus, mBinding.categoryContainer)) mBinding.tabs.requestFocus();
+        });
+    }
+
+    private boolean isDescendant(View view, View parent) {
+        for (View v = view; v != null; v = v.getParent() instanceof View ? (View) v.getParent() : null) {
+            if (v == parent) return true;
+        }
+        return false;
     }
 
     private void selectTab(int position) {
@@ -568,7 +589,10 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
 
     @Override
     public void showDialog() {
-        SiteDialog.create().show(this);
+        // 取消待执行的页签切换，避免它和弹窗抢主线程；showNow 同步创建，
+        // 不等 FragmentManager 异步队列，点首页/爬虫名立刻弹出爬虫列表。
+        App.removeCallbacks(mTabRunnable);
+        SiteDialog.create().showNow(this);
     }
 
     @Override
