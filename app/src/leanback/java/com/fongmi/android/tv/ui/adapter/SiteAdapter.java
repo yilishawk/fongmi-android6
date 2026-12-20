@@ -21,7 +21,8 @@ public class SiteAdapter extends RecyclerView.Adapter<SiteAdapter.ViewHolder> {
     private final OnClickListener listener;
     private final List<Site> mItems;
     private int type;
-    private final int siteMode = Setting.getSiteMode();
+    private int siteMode = Setting.getSiteMode();
+    private int displayLimit = Integer.MAX_VALUE;
 
     public SiteAdapter(OnClickListener listener) {
         this.listener = listener;
@@ -55,9 +56,30 @@ public class SiteAdapter extends RecyclerView.Adapter<SiteAdapter.ViewHolder> {
         return mItems;
     }
 
+    public int getTotalCount() {
+        return mItems.size();
+    }
+
+    // 首帧只 bind 一批（借鉴 webhtv INITIAL_BATCH），下一帧 showAll 展开。
+    public void setDisplayLimit(int displayLimit) {
+        this.displayLimit = Math.max(1, displayLimit);
+    }
+
+    public void showAll() {
+        int before = getItemCount();
+        displayLimit = Integer.MAX_VALUE;
+        int after = getItemCount();
+        if (after > before) notifyItemRangeInserted(before, after - before);
+    }
+
+    public void refreshSiteMode() {
+        siteMode = Setting.getSiteMode();
+        notifyDataSetChanged();
+    }
+
     @Override
     public int getItemCount() {
-        return mItems.size();
+        return Math.min(mItems.size(), displayLimit);
     }
 
     @NonNull
