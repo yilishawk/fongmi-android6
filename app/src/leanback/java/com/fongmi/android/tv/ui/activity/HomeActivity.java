@@ -712,8 +712,6 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
     protected void onResume() {
         super.onResume();
         mClock.start();
-        // 空闲时预建爬虫列表弹窗，点首页/爬虫名时直接复用，不再现 inflate。
-        mBinding.getRoot().postDelayed(() -> SiteDialog.preload(this), 600);
     }
 
     @Override
@@ -741,7 +739,6 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
 
     @Override
     protected void onDestroy() {
-        SiteDialog.releaseCache();
         DLNARendererService.stop(this);
         LiveConfig.get().clear();
         VodConfig.get().clear();

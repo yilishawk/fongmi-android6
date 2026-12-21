@@ -6,6 +6,7 @@ import android.graphics.drawable.ColorDrawable;
 import android.os.Bundle;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.view.Window;
 import android.view.WindowManager;
 
@@ -24,27 +25,25 @@ import com.fongmi.android.tv.setting.Setting;
 import com.fongmi.android.tv.ui.adapter.SiteAdapter;
 import com.fongmi.android.tv.ui.custom.SpaceItemDecoration;
 import com.fongmi.android.tv.utils.ResUtil;
+import com.github.catvod.crawler.SpiderDebug;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
-// 快速打开路径（第三轮）：前两轮（固定高度/showNow、webhtv 壳先行+分批 bind）仍慢，
-// 复查发现：(1) 空壳无背景+透明窗口+宽度打开后才变，壳弹了也看不见，用户感知
-// 等于等列表；(2) preDraw->post 两跳帧等待才填列表；(3) 打开后 scrollToPosition
-// 到当前爬虫触发第二次布局/bind；(4) 每次新建 LayoutManager/Decoration。
-// 本轮：HomeActivity 空闲时 preload() 预建 binding+adapter+LayoutManager 并缓存复用，
-// show 时只剩建 Dialog+挂已备好的视图；窗口尺寸/背景/动画在 show 前定死；
-// 当前爬虫位置用 scrollToPositionWithOffset 在 show 前定位，不再二次布局。
+// 打开顺序照 webhtv-android6（用户实测调过）：无 preload/缓存，每次现建；
+// 先 inflate 带背景、定宽定高的空壳并 show（adapter 为 null，列表区为空），
+// 第一帧画完（preDraw->post）才建 adapter 填前 48 行，下一帧展开全部。
+// 数据是订阅配置里现成的内存列表（VodConfig.get().getSites()），不请求不解析。
+// 前三轮（固定高度、透明壳先行、preload 预建）慢的共同原因：首帧的窗口创建、
+// measure/layout/bind/合成全压在点击那一帧，框和列表一起迟到；preload 只预建
+// 未挂载的视图，省的不是瓶颈，且缓存经常不命中。照 webhtv 把框和列表拆到
+// 两帧，点下去立刻看到框。
+// 保留本分支的列表/网格模式（webhtv 固定 3 列网格）：列数/宽度在 show 前按
+// 可见站点数与模式算定，壳尺寸不变。计时日志同 webhtv（SpiderDebug, tag
+// site_dialog），仍慢时导出调试日志即可定量看慢在哪一段。
 public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickListener {
 
     private static final int GRID_COUNT = 10;
-
-    // 预加载缓存：binding/adapter/LayoutManager 只建一次，show 时直接复用。
-    // adapter 的点击转发给当前打开的 SiteDialog 实例。
-    private static DialogSiteBinding cachedBinding;
-    private static SiteAdapter cachedAdapter;
-    private static RecyclerView.ItemDecoration cachedDecoration;
-    private static FragmentActivity cachedActivity;
-    private static String cachedKey;
-    private static SiteDialog current;
+    private static final String TAG = "site_dialog";
+    private static final int INITIAL_BATCH = 48;
 
     private RecyclerView.ItemDecoration decoration;
     private DialogSiteBinding binding;
@@ -52,7 +51,10 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
     private Dialog directDialog;
     private SiteListener listener;
     private SiteAdapter adapter;
+    private long showStart;
     private boolean action;
+    private boolean listLoaded;
+    private int visibleCount;
     private int type;
 
     public static SiteDialog create() {
@@ -70,9 +72,11 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
     }
 
     public void show(FragmentActivity activity) {
+        showStart = System.currentTimeMillis();
         this.activity = activity;
         if (activity instanceof SiteListener) listener = (SiteListener) activity;
         if (activity.isFinishing() || activity.isDestroyed()) return;
+        log("click received action=%s type=%s", action, type);
         showDirect(activity);
     }
 
@@ -81,75 +85,14 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
         show(activity);
     }
 
-    private static String cacheKey() {
-        int visible = 0;
-        for (Site site : VodConfig.get().getSites()) if (!site.isHide()) visible++;
-        return VodConfig.getUrl() + "|" + visible + "|" + Setting.getSiteMode();
-    }
-
-    // 空闲时预建弹窗视图与列表，点开时不再 inflate/建 adapter/建 LayoutManager。
-    public static void preload(FragmentActivity activity) {
-        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
-        if (VodConfig.get().getSites().isEmpty()) return;
-        String key = cacheKey();
-        if (cachedBinding != null && cachedActivity == activity && key.equals(cachedKey)) return;
-        releaseCache();
-        cachedActivity = activity;
-        cachedKey = key;
-        cachedBinding = DialogSiteBinding.inflate(activity.getLayoutInflater());
-        cachedBinding.getRoot().setBackgroundResource(com.fongmi.android.tv.R.drawable.shape_site_dialog);
-        cachedAdapter = new SiteAdapter(item -> {
-            if (current != null) current.onItemClick(item);
-        });
-        cachedBinding.recycler.setHasFixedSize(true);
-        cachedBinding.recycler.setItemAnimator(null);
-        cachedBinding.recycler.setAdapter(cachedAdapter);
-        int count = countOf(cachedAdapter);
-        cachedBinding.recycler.addItemDecoration(cachedDecoration = new SpaceItemDecoration(count, 16));
-        cachedBinding.recycler.setLayoutManager(new GridLayoutManager(activity, count));
-        bindCachedEvents();
-    }
-
-    public static void releaseCache() {
-        cachedBinding = null;
-        cachedAdapter = null;
-        cachedDecoration = null;
-        cachedActivity = null;
-        cachedKey = null;
-    }
-
-    private static void bindCachedEvents() {
-        cachedBinding.mode.setOnClickListener(v -> {
-            if (current != null) current.onMode(v);
-        });
-        cachedBinding.select.setOnClickListener(v -> {
-            if (cachedAdapter != null) cachedAdapter.selectAll();
-        });
-        cachedBinding.cancel.setOnClickListener(v -> {
-            if (cachedAdapter != null) cachedAdapter.cancelAll();
-        });
-        cachedBinding.search.setOnClickListener(v -> {
-            if (current != null) current.setType(v.isSelected() ? 0 : 1);
-        });
-        cachedBinding.change.setOnClickListener(v -> {
-            if (current != null) current.setType(v.isSelected() ? 0 : 2);
-        });
-    }
-
-    private static boolean listOf(SiteAdapter adapter) {
-        return Setting.getSiteMode() == 0 || adapter.getTotalCount() < GRID_COUNT;
-    }
-
-    private static int countOf(SiteAdapter adapter) {
-        return listOf(adapter) ? 1 : Math.clamp((int) Math.ceil((double) adapter.getTotalCount() / GRID_COUNT), 2, 3);
-    }
-
     private boolean list() {
-        return adapter == null || listOf(adapter);
+        return Setting.getSiteMode() == 0 || visibleCount < GRID_COUNT;
     }
 
     private int getCount() {
-        return adapter == null ? 1 : countOf(adapter);
+        if (list()) return 1;
+        int count = (int) Math.ceil((double) visibleCount / GRID_COUNT);
+        return Math.max(2, Math.min(3, count));
     }
 
     private int getIcon() {
@@ -182,40 +125,91 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
     }
 
     private void showDirect(FragmentActivity activity) {
-        preload(activity);
-        current = this;
-        binding = cachedBinding;
-        adapter = cachedAdapter;
-        decoration = cachedDecoration;
-        if (binding == null || adapter == null || adapter.getTotalCount() == 0) return;
-        binding.action.setVisibility(action ? View.VISIBLE : View.GONE);
-        setType(type);
-        setMode();
-        View root = binding.getRoot();
-        if (root.getParent() instanceof ViewGroup) ((ViewGroup) root.getParent()).removeView(root);
+        long start = System.currentTimeMillis();
+        log("inflate start");
+        binding = DialogSiteBinding.inflate(activity.getLayoutInflater());
+        log("inflate end cost=%sms", cost(start));
+        long dialogStart = System.currentTimeMillis();
         directDialog = new Dialog(activity);
         directDialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
-        directDialog.setContentView(root);
-        // 尺寸/背景/动画在 show 前定死，避免打开后 resize 与动画已启动。
-        applyWindow(directDialog.getWindow());
-        // show 前定位到当前爬虫（可见列表下标），不再打开后 scrollToPosition 二次布局。
-        int home = homeVisibleIndex();
-        if (binding.recycler.getLayoutManager() instanceof GridLayoutManager && home > 0) {
-            ((GridLayoutManager) binding.recycler.getLayoutManager()).scrollToPositionWithOffset(home, 0);
-        }
+        directDialog.setContentView(binding.getRoot());
+        log("dialog content ready cost=%sms total=%sms", cost(dialogStart), cost());
+        long initStart = System.currentTimeMillis();
+        initShellView();
+        initEvent();
+        log("shell init end cost=%sms total=%sms", cost(initStart), cost());
         directDialog.setOnDismissListener(d -> {
             directDialog = null;
             binding = null;
             adapter = null;
             this.activity = null;
-            if (current == this) current = null;
         });
+        runAfterFirstPreDraw("shell preDraw", () -> loadList(false));
+        // 窗口尺寸/背景/动画在 show 前定死（webhtv 在 show 后 apply；提前定死
+        // 避免首帧 resize，顺序其余与 webhtv 一致）。
+        applyWindow(directDialog.getWindow());
+        long showDialogStart = System.currentTimeMillis();
+        log("show call start total=%sms", cost());
         directDialog.show();
+        log("show call end cost=%sms total=%sms", cost(showDialogStart), cost());
+    }
+
+    @Override
+    protected void initView() {
+        initShellView();
+        loadList(true);
+    }
+
+    private void initShellView() {
+        long start = System.currentTimeMillis();
+        visibleCount = 0;
+        for (Site site : VodConfig.get().getSites()) if (!site.isHide()) visibleCount++;
+        setRootWidth();
+        binding.action.setVisibility(action ? View.VISIBLE : View.GONE);
+        setActionEnabled(false);
+        binding.recycler.setAdapter(null);
+        binding.recycler.setItemAnimator(null);
+        binding.recycler.setHasFixedSize(true);
+        log("shell configured cost=%sms total=%sms items=%s", cost(start), cost(), visibleCount);
+    }
+
+    private void loadList(boolean immediate) {
+        if (binding == null || listLoaded) return;
+        listLoaded = true;
+        long start = System.currentTimeMillis();
+        adapter = new SiteAdapter(this);
+        adapter.setDisplayLimit(INITIAL_BATCH);
+        log("adapter created cost=%sms items=%s action=%s immediate=%s", cost(start), adapter.getTotalCount(), action, immediate);
+        if (adapter.getTotalCount() == 0) {
+            log("dismiss empty total=%sms", cost());
+            dismiss();
+            return;
+        }
+        long layoutStart = System.currentTimeMillis();
+        // type 在挂 adapter 前设好，避免打开时 notifyDataSetChanged 全量重 bind。
+        if (type != 0) adapter.setType(type);
+        setType(type);
+        setRecyclerView();
+        setMode();
+        log("view configured cost=%sms total=%sms", cost(layoutStart), cost());
+        focusHome();
+        runAfterFirstPreDraw("list preDraw", () -> {
+            if (adapter != null) adapter.showAll();
+            log("list expanded total=%sms items=%s", cost(), adapter == null ? -1 : adapter.getItemCount());
+        });
+    }
+
+    private void focusHome() {
+        int home = homeVisibleIndex();
+        if (home > 0 && binding.recycler.getLayoutManager() instanceof GridLayoutManager) {
+            ((GridLayoutManager) binding.recycler.getLayoutManager()).scrollToPositionWithOffset(home, 0);
+        }
         binding.recycler.post(() -> {
             if (binding == null) return;
             RecyclerView.ViewHolder holder = binding.recycler.findViewHolderForAdapterPosition(Math.max(home, 0));
             if (holder != null) holder.itemView.requestFocus();
             else binding.recycler.requestFocus();
+            log("focus home=%s total=%sms", home, cost());
         });
     }
 
@@ -226,21 +220,6 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
         java.util.List<Site> items = adapter.getItems();
         for (int i = 0; i < items.size(); i++) if (home.getKey().equals(items.get(i).getKey())) return i;
         return 0;
-    }
-
-    @Override
-    protected void initView() {
-        binding.getRoot().setBackgroundResource(com.fongmi.android.tv.R.drawable.shape_site_dialog);
-        if (action) binding.action.setVisibility(View.VISIBLE);
-        adapter = new SiteAdapter(this);
-        if (adapter.getTotalCount() == 0) {
-            dismiss();
-            return;
-        }
-        setType(type);
-        setRecyclerView();
-        setMode();
-        setWidth();
     }
 
     @Override
@@ -263,6 +242,14 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
         if (decoration != null) binding.recycler.removeItemDecoration(decoration);
         binding.recycler.addItemDecoration(decoration = new SpaceItemDecoration(getCount(), 16));
         binding.recycler.setLayoutManager(new GridLayoutManager(getDialogActivity(), getCount()));
+        log("recycler ready adapter=%s layout=%s total=%sms", binding.recycler.getAdapter() != null, binding.recycler.getLayoutManager() != null, cost());
+    }
+
+    private void setRootWidth() {
+        ViewGroup.LayoutParams params = binding.getRoot().getLayoutParams();
+        if (params == null) params = new ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.width = (int) (ResUtil.getScreenWidth() * getWidth());
+        binding.getRoot().setLayoutParams(params);
     }
 
     private void setType(int type) {
@@ -271,7 +258,9 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
         binding.select.setClickable(type > 0);
         binding.cancel.setClickable(type > 0);
         this.type = type;
-        if (adapter != null) adapter.setType(type);
+        // adapter 未挂载时不 notify（loadList 已在挂载前设好 type）。
+        if (adapter != null && binding.recycler.getAdapter() != null) adapter.setType(type);
+        setActionEnabled(listLoaded && adapter != null);
     }
 
     private void setMode() {
@@ -289,13 +278,18 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
         Setting.putSiteMode(Math.abs(Setting.getSiteMode() - 1));
         if (adapter != null) adapter.refreshSiteMode();
         setRecyclerView();
-        if (binding == cachedBinding) {
-            cachedDecoration = decoration;
-            cachedKey = cacheKey();
-        }
+        setRootWidth();
         setMode();
         if (directDialog != null) applyWindow(directDialog.getWindow());
         else setWidth();
+    }
+
+    private void setActionEnabled(boolean enabled) {
+        binding.search.setEnabled(enabled);
+        binding.change.setEnabled(enabled);
+        binding.mode.setEnabled(enabled);
+        binding.select.setEnabled(enabled && type > 0);
+        binding.cancel.setEnabled(enabled && type > 0);
     }
 
     private FragmentActivity getDialogActivity() {
@@ -311,6 +305,36 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
         params.height = WindowManager.LayoutParams.WRAP_CONTENT;
         params.dimAmount = 0.35f;
         window.setAttributes(params);
+    }
+
+    private void runAfterFirstPreDraw(String label, Runnable action) {
+        View root = binding == null ? null : binding.getRoot();
+        if (root == null) {
+            if (action != null) action.run();
+            return;
+        }
+        root.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+            @Override
+            public boolean onPreDraw() {
+                if (root.getViewTreeObserver().isAlive()) root.getViewTreeObserver().removeOnPreDrawListener(this);
+                log("%s total=%sms items=%s", label, cost(), adapter == null ? -1 : adapter.getItemCount());
+                if (action != null) root.post(action);
+                return true;
+            }
+        });
+    }
+
+    private long cost() {
+        return cost(showStart);
+    }
+
+    private long cost(long start) {
+        return System.currentTimeMillis() - start;
+    }
+
+    private void log(String msg, Object... args) {
+        if (!SpiderDebug.isEnabled()) return;
+        SpiderDebug.log(TAG, msg, args);
     }
 
     @Override
