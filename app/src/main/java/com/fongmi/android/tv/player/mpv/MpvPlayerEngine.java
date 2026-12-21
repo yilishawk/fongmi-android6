@@ -92,12 +92,12 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
     // 期间广告首帧已上屏。b6 的 media3 mpvplayer 没有运行时改 mpv 选项
     // （end/keep-open）的 API，上游 FongMi/TV 与 webhtv-android6 也都没有
     // MPV 去广实现可移植，故在边界前 ADBLOCK_EARLY_LEAD_MS 毫秒提前 seek
-    // （按倍速缩放，代价是至多约 0.4 秒正文尾巴），且边界临近时把轮询
+    // （按倍速缩放，代价是至多约 0.8 秒正文尾巴），且边界临近时把轮询
     // 加密到 ADBLOCK_NEAR_INTERVAL_MS，平时保持低频不耗电。
     private static final long ADBLOCK_CHECK_INTERVAL_MS = 250;
     private static final long ADBLOCK_NEAR_INTERVAL_MS = 20;
     private static final long ADBLOCK_NEAR_WINDOW_MS = 2_000;
-    private static final long ADBLOCK_EARLY_LEAD_MS = 400;
+    private static final long ADBLOCK_EARLY_LEAD_MS = 800;
 
     private final Handler adblockHandler = new Handler(Looper.getMainLooper());
     private final HlsAdTimeline.SkipState adblockSkipState = new HlsAdTimeline.SkipState();
@@ -193,7 +193,7 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
     private void startAdblockCheck() {
         if (adblockChecking) return;
         adblockChecking = true;
-        adblockHandler.postDelayed(adblockCheck, ADBLOCK_CHECK_INTERVAL_MS);
+        adblockHandler.post(adblockCheck);
     }
 
     private void stopAdblockCheck() {
@@ -216,7 +216,13 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
     private long checkAdblock() {
         try {
             if (proxySessionId == null || !Setting.isAdblock()) return ADBLOCK_CHECK_INTERVAL_MS;
-            if (player.getPlaybackState() != Player.STATE_READY) return ADBLOCK_CHECK_INTERVAL_MS;
+            // BUFFERING 时也查：片头广告/起播落入广告时，等 READY 才 seek
+            // 首帧已经上屏（lz 源真机闪一下）；缓冲期 seek 会被播放器排队，
+            // 落点仍是区间末尾。IDLE/ENDED 不查。
+            int state = player.getPlaybackState();
+            if (state != Player.STATE_READY && state != Player.STATE_BUFFERING) {
+                return ADBLOCK_CHECK_INTERVAL_MS;
+            }
             HlsAdTimeline timeline = MpvHlsProxy.adTimeline(proxySessionId);
             if (timeline != adblockTimelineSeen) {
                 // 计划变化（如切码率后变体计划不同）：旧的已跳记录作废。
