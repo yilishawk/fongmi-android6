@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 切换模式专用 item：无 MaterialCheckBox（照 webhtv adapter_site_switch）。
+     checkbox 只在搜索/换源 action 模式需要，切换模式每行都 inflate 一个
+     MaterialCheckBox（哪怕 GONE）是列表填充段最重的部分，老电视尤甚。 -->
+<androidx.appcompat.widget.LinearLayoutCompat xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="40dp"
+    android:background="@drawable/selector_chip_round"
+    android:focusable="true"
+    android:focusableInTouchMode="true"
+    android:gravity="center_vertical"
+    android:orientation="horizontal">
+
+    <com.google.android.material.textview.MaterialTextView
+        android:id="@+id/text"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:ellipsize="marquee"
+        android:gravity="center"
+        android:singleLine="true"
+        android:textColor="@color/text"
+        android:textSize="18sp" />
+
+</androidx.appcompat.widget.LinearLayoutCompat>

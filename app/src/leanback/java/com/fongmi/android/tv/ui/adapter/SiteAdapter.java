@@ -2,7 +2,6 @@ package com.fongmi.android.tv.ui.adapter;
 
 import android.view.Gravity;
 import android.view.LayoutInflater;
-import android.view.View;
 import android.view.ViewGroup;
 
 import androidx.annotation.NonNull;
@@ -11,12 +10,20 @@ import androidx.recyclerview.widget.RecyclerView;
 import com.fongmi.android.tv.api.config.VodConfig;
 import com.fongmi.android.tv.bean.Site;
 import com.fongmi.android.tv.databinding.AdapterSiteBinding;
+import com.fongmi.android.tv.databinding.AdapterSiteSwitchBinding;
 import com.fongmi.android.tv.setting.Setting;
 
 import java.util.ArrayList;
 import java.util.List;
 
 public class SiteAdapter extends RecyclerView.Adapter<SiteAdapter.ViewHolder> {
+
+    // 照 webhtv：切换模式（type=0）用无 checkbox 的轻 item，action 模式才用带
+    // MaterialCheckBox 的 item。每行 inflate 一个 MaterialCheckBox（哪怕 GONE）
+    // 是列表填充段最重的部分；监听器也只在 ViewHolder 构造时设一次，不在 bind
+    // 时反复分配 lambda。
+    private static final int TYPE_SWITCH = 0;
+    private static final int TYPE_ACTION = 1;
 
     private final OnClickListener listener;
     private final List<Site> mItems;
@@ -36,8 +43,14 @@ public class SiteAdapter extends RecyclerView.Adapter<SiteAdapter.ViewHolder> {
     }
 
     public void setType(int type) {
+        int oldViewType = getViewType();
         this.type = type;
-        notifyDataSetChanged();
+        if (oldViewType != getViewType()) notifyDataSetChanged();
+        else notifyItemRangeChanged(0, getItemCount());
+    }
+
+    private int getViewType() {
+        return type == 0 ? TYPE_SWITCH : TYPE_ACTION;
     }
 
     public void selectAll() {
@@ -82,22 +95,21 @@ public class SiteAdapter extends RecyclerView.Adapter<SiteAdapter.ViewHolder> {
         return Math.min(mItems.size(), displayLimit);
     }
 
+    @Override
+    public int getItemViewType(int position) {
+        return getViewType();
+    }
+
     @NonNull
     @Override
     public ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
-        return new ViewHolder(AdapterSiteBinding.inflate(LayoutInflater.from(parent.getContext()), parent, false));
+        LayoutInflater inflater = LayoutInflater.from(parent.getContext());
+        return viewType == TYPE_ACTION ? new ViewHolder(AdapterSiteBinding.inflate(inflater, parent, false)) : new ViewHolder(AdapterSiteSwitchBinding.inflate(inflater, parent, false));
     }
 
     @Override
     public void onBindViewHolder(@NonNull ViewHolder holder, int position) {
-        Site item = mItems.get(position);
-        holder.binding.text.setText(item.getName());
-        holder.binding.check.setChecked(getChecked(item));
-        holder.binding.text.setSelected(item.isSelected());
-        holder.binding.check.setVisibility(type == 0 ? View.GONE : View.VISIBLE);
-        holder.binding.getRoot().setOnLongClickListener(v -> setLongListener(item));
-        holder.binding.getRoot().setOnClickListener(v -> setListener(item, position));
-        holder.binding.text.setGravity(siteMode == 0 ? Gravity.CENTER : Gravity.START);
+        holder.bind(mItems.get(position));
     }
 
     private boolean getChecked(Site item) {
@@ -127,11 +139,44 @@ public class SiteAdapter extends RecyclerView.Adapter<SiteAdapter.ViewHolder> {
 
     public class ViewHolder extends RecyclerView.ViewHolder {
 
-        private final AdapterSiteBinding binding;
+        private final AdapterSiteBinding actionBinding;
+        private final AdapterSiteSwitchBinding switchBinding;
+        private Site item;
 
         ViewHolder(@NonNull AdapterSiteBinding binding) {
             super(binding.getRoot());
-            this.binding = binding;
+            this.actionBinding = binding;
+            this.switchBinding = null;
+            init();
+        }
+
+        ViewHolder(@NonNull AdapterSiteSwitchBinding binding) {
+            super(binding.getRoot());
+            this.actionBinding = null;
+            this.switchBinding = binding;
+            init();
+        }
+
+        private void init() {
+            itemView.setOnClickListener(v -> {
+                int position = getBindingAdapterPosition();
+                if (position != RecyclerView.NO_POSITION && item != null) setListener(item, position);
+            });
+            itemView.setOnLongClickListener(v -> item != null && setLongListener(item));
+        }
+
+        void bind(Site item) {
+            this.item = item;
+            if (actionBinding != null) {
+                actionBinding.text.setText(item.getName());
+                actionBinding.check.setChecked(getChecked(item));
+                actionBinding.text.setSelected(item.isSelected());
+                actionBinding.text.setGravity(siteMode == 0 ? Gravity.CENTER : Gravity.START);
+            } else {
+                switchBinding.text.setText(item.getName());
+                switchBinding.text.setSelected(item.isSelected());
+                switchBinding.text.setGravity(siteMode == 0 ? Gravity.CENTER : Gravity.START);
+            }
         }
     }
 }
