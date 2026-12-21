@@ -52,6 +52,11 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
     private DialogSiteBinding binding;
     private FragmentActivity activity;
     private Dialog directDialog;
+    // 直弹模式标记：本实例从未挂到 FragmentManager，dismiss 绝不能走
+    // super.dismiss()（未挂载 Fragment 会抛 not associated with a fragment
+    // manager）。共享 ViewHolder 池复用时，旧 holder 的点击可能落到上一次
+    // 已关闭的 SiteDialog 实例上（directDialog 已置空），更要靠此标记兜底。
+    private boolean directShown;
     private SiteListener listener;
     private SiteAdapter adapter;
     private long showStart;
@@ -133,6 +138,7 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
         binding = DialogSiteBinding.inflate(activity.getLayoutInflater());
         log("inflate end cost=%sms", cost(start));
         long dialogStart = System.currentTimeMillis();
+        directShown = true;
         directDialog = new Dialog(activity);
         directDialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         directDialog.setContentView(binding.getRoot());
@@ -346,14 +352,18 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
 
     @Override
     public void onItemClick(Site item) {
-        if (listener != null) listener.setSite(item);
+        // 先关弹窗再通知切换：setSite 会触发 RefreshEvent/homeContent 重载，
+        // 不能让它和 dismiss 互相竞态。
+        SiteListener target = listener;
         dismiss();
+        if (target != null) target.setSite(item);
     }
 
     @Override
     public void dismiss() {
         if (directDialog != null) directDialog.dismiss();
-        else super.dismiss();
+        else if (!directShown) super.dismiss();
+        // 直弹模式且弹窗已关闭：无事可做，绝不走 Fragment 路径。
     }
 
     @Override

@@ -124,6 +124,9 @@ public class SiteAdapter extends RecyclerView.Adapter<SiteAdapter.ViewHolder> {
     @Override
     public void onBindViewHolder(@NonNull ViewHolder holder, int position) {
         long start = System.currentTimeMillis();
+        // 共享 RecycledViewPool 跨次打开复用 holder：点击必须走当前 adapter，
+        // 否则会落到上一次已关闭的 SiteDialog 实例上（崩溃根因）。
+        holder.adapter = this;
         holder.bind(mItems.get(position));
         bindCount++;
         bindMs += System.currentTimeMillis() - start;
@@ -159,6 +162,7 @@ public class SiteAdapter extends RecyclerView.Adapter<SiteAdapter.ViewHolder> {
         private final AdapterSiteBinding actionBinding;
         private final AdapterSiteSwitchBinding switchBinding;
         private Site item;
+        private SiteAdapter adapter;
 
         ViewHolder(@NonNull AdapterSiteBinding binding) {
             super(binding.getRoot());
@@ -177,9 +181,9 @@ public class SiteAdapter extends RecyclerView.Adapter<SiteAdapter.ViewHolder> {
         private void init() {
             itemView.setOnClickListener(v -> {
                 int position = getBindingAdapterPosition();
-                if (position != RecyclerView.NO_POSITION && item != null) setListener(item, position);
+                if (position != RecyclerView.NO_POSITION && item != null && adapter != null) adapter.setListener(item, position);
             });
-            itemView.setOnLongClickListener(v -> item != null && setLongListener(item));
+            itemView.setOnLongClickListener(v -> item != null && adapter != null && adapter.setLongListener(item));
         }
 
         void bind(Site item) {
