@@ -74,7 +74,8 @@ public class SettingPlayerActivity extends BaseActivity implements UaListener, B
         mBinding.mpvConf.setVisibility(exo ? View.GONE : View.VISIBLE);
         mBinding.mpvVulkan.setVisibility(vulkan ? View.VISIBLE : View.GONE);
         mBinding.mpvGpuNext.setVisibility(exo ? View.GONE : View.VISIBLE);
-        mBinding.adblock.setVisibility(exo ? View.VISIBLE : View.GONE);
+        // 智能去广 EXO 与 MPV 均已支持（MPV 走代理识别区间 + seek 跳过），两个引擎都显示。
+        mBinding.adblock.setVisibility(View.VISIBLE);
         mBinding.libass.setVisibility(exo ? View.VISIBLE : View.GONE);
         mBinding.buffer.setVisibility(exo ? View.VISIBLE : View.GONE);
     }

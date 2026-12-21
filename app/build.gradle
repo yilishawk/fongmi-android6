@@ -137,7 +137,9 @@ android {
         //    ⚠ `gradle.properties` 的 `-Xmx4096m` **保留**（当初因 VLC 体积顶破 2 GB 才抬的，
         //      但 4 APK 打包本身吃内存，降回去没有收益、只有风险）。
         //    回退 = `git revert` 585 的提交（依赖 / proguard keep / player/vlc 包一并还原）。
-        versionCode 585
+        // → 586（2026-12-21，fix/mpv-adblock 合回 main：MPV 智能去广 / 重定向 HLS 修复 /
+        //    合并首页页签 / 爬虫列表提速 / 去启动蜜蜂图；真机验证至 prerelease -14）：
+        versionCode 586
         versionName "5.6.3"
         externalNativeBuild {
             cmake {
