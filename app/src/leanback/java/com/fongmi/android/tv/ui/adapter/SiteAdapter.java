@@ -30,6 +30,12 @@ public class SiteAdapter extends RecyclerView.Adapter<SiteAdapter.ViewHolder> {
     private int type;
     private int siteMode = Setting.getSiteMode();
     private int displayLimit = Integer.MAX_VALUE;
+    // 首帧填充计时（-10 日志：view configured 97ms -> list preDraw 3104ms，
+    // ~3s 全在 traversal inflate/bind）；计数供 SiteDialog 日志定量验证。
+    private int createCount;
+    private long createMs;
+    private int bindCount;
+    private long bindMs;
 
     public SiteAdapter(OnClickListener listener) {
         this.listener = listener;
@@ -103,13 +109,24 @@ public class SiteAdapter extends RecyclerView.Adapter<SiteAdapter.ViewHolder> {
     @NonNull
     @Override
     public ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
+        long start = System.currentTimeMillis();
         LayoutInflater inflater = LayoutInflater.from(parent.getContext());
-        return viewType == TYPE_ACTION ? new ViewHolder(AdapterSiteBinding.inflate(inflater, parent, false)) : new ViewHolder(AdapterSiteSwitchBinding.inflate(inflater, parent, false));
+        ViewHolder holder = viewType == TYPE_ACTION ? new ViewHolder(AdapterSiteBinding.inflate(inflater, parent, false)) : new ViewHolder(AdapterSiteSwitchBinding.inflate(inflater, parent, false));
+        createCount++;
+        createMs += System.currentTimeMillis() - start;
+        return holder;
+    }
+
+    public String getFillStats() {
+        return "create=" + createCount + "/" + createMs + "ms bind=" + bindCount + "/" + bindMs + "ms";
     }
 
     @Override
     public void onBindViewHolder(@NonNull ViewHolder holder, int position) {
+        long start = System.currentTimeMillis();
         holder.bind(mItems.get(position));
+        bindCount++;
+        bindMs += System.currentTimeMillis() - start;
     }
 
     private boolean getChecked(Site item) {

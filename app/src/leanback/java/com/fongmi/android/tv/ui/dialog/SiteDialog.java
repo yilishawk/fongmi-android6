@@ -45,6 +45,9 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
     private static final String TAG = "site_dialog";
     private static final int INITIAL_BATCH = 48;
 
+    // 跨次打开复用 ViewHolder，避免每次重新 inflate 可见行（首帧 ~3s 的主因）。
+    private static final RecyclerView.RecycledViewPool POOL = new RecyclerView.RecycledViewPool();
+
     private RecyclerView.ItemDecoration decoration;
     private DialogSiteBinding binding;
     private FragmentActivity activity;
@@ -167,6 +170,7 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
         setRootWidth();
         binding.action.setVisibility(action ? View.VISIBLE : View.GONE);
         setActionEnabled(false);
+        binding.recycler.setRecycledViewPool(POOL);
         binding.recycler.setAdapter(null);
         binding.recycler.setItemAnimator(null);
         binding.recycler.setHasFixedSize(true);
@@ -192,8 +196,11 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
         setRecyclerView();
         setMode();
         log("view configured cost=%sms total=%sms", cost(layoutStart), cost());
-        focusHome();
+        // 焦点/滚动定位放到列表首帧之后（webhtv 无 focusHome；首帧前 scroll
+        // 会让首帧 traversal 多做一轮定位布局）。
         runAfterFirstPreDraw("list preDraw", () -> {
+            log("fill stats %s", adapter == null ? "-" : adapter.getFillStats());
+            focusHome();
             if (adapter != null) adapter.showAll();
             log("list expanded total=%sms items=%s", cost(), adapter == null ? -1 : adapter.getItemCount());
         });
