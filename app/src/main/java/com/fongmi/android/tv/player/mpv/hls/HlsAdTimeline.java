@@ -356,6 +356,17 @@ public final class HlsAdTimeline {
         return range == null ? -1 : range.endMs;
     }
 
+    /**
+     * 位置之后（含当前位置所在区间）最近一个广告区间的起点，无则 -1。
+     * 引擎据此在边界临近时加密轮询，平时保持低频。
+     */
+    public long nextStartMs(long positionMs) {
+        for (Range range : ranges) {
+            if (positionMs < range.endMs) return range.startMs;
+        }
+        return -1;
+    }
+
     /** 日志用区间摘要，如 {@code [496320,512786) [2013507,2031173)}。 */
     public String describe() {
         StringBuilder out = new StringBuilder();
@@ -414,9 +425,25 @@ public final class HlsAdTimeline {
 
         /** 位置命中未跳过的区间时返回 seek 目标，否则 -1。 */
         public long nextTargetMs(HlsAdTimeline timeline, long positionMs) {
+            return nextTargetMs(timeline, positionMs, 0);
+        }
+
+        /**
+         * 同上，但允许在区间起点前 {@code leadMs} 毫秒就触发（提前 seek）。
+         *
+         * <p>为什么提前：等位置真正进入广告才 seek，轮询间隔 + seek 生效
+         * 延迟期间广告首帧已经上屏（真机可见闪一下）。提前量换的是边界前
+         * 至多 leadMs 的正文尾巴，引擎把 leadMs 控制在数百毫秒并按倍速
+         * 缩放。leadMs=0 时与原行为一致（手动 seek 落入广告仍由此兜住）。</p>
+         */
+        public long nextTargetMs(HlsAdTimeline timeline, long positionMs, long leadMs) {
             if (timeline == null) return -1;
-            Range range = timeline.rangeAt(positionMs);
-            return range != null && requested.add(range) ? range.endMs : -1;
+            for (Range range : timeline.ranges) {
+                if (positionMs >= range.endMs) continue;
+                if (positionMs < range.startMs - Math.max(0, leadMs)) return -1;
+                return requested.add(range) ? range.endMs : -1;
+            }
+            return -1;
         }
 
         public void clear() {
