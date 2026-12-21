@@ -6,6 +6,7 @@ import android.os.Bundle;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.text.TextUtils;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -16,17 +17,23 @@ import androidx.leanback.widget.OnChildViewHolderSelectedListener;
 import androidx.recyclerview.widget.RecyclerView;
 import androidx.viewbinding.ViewBinding;
 import androidx.viewpager.widget.ViewPager;
+import androidx.lifecycle.ViewModelProvider;
 
 import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.api.config.VodConfig;
 import com.fongmi.android.tv.bean.Class;
+import com.fongmi.android.tv.bean.Site;
 import com.fongmi.android.tv.bean.Result;
 import com.fongmi.android.tv.databinding.ActivityVodBinding;
 import com.fongmi.android.tv.event.RefreshEvent;
+import com.fongmi.android.tv.model.SiteViewModel;
 import com.fongmi.android.tv.ui.adapter.TypeAdapter;
 import com.fongmi.android.tv.ui.base.BaseActivity;
+import com.fongmi.android.tv.ui.custom.CustomTitleView;
+import com.fongmi.android.tv.ui.dialog.SiteDialog;
 import com.fongmi.android.tv.ui.fragment.FolderFragment;
 import com.fongmi.android.tv.utils.KeyUtil;
+import com.fongmi.android.tv.utils.Notify;
 import com.fongmi.android.tv.utils.ResUtil;
 
 import org.greenrobot.eventbus.Subscribe;
@@ -34,10 +41,12 @@ import org.greenrobot.eventbus.ThreadMode;
 
 import java.util.Optional;
 
-public class VodActivity extends BaseActivity implements TypeAdapter.OnClickListener {
+public class VodActivity extends BaseActivity implements TypeAdapter.OnClickListener, CustomTitleView.Listener {
 
     private ActivityVodBinding mBinding;
     private TypeAdapter mAdapter;
+    private SiteViewModel mViewModel;
+    private Site mPendingSite;
     private View mOldView;
 
     public static void start(Activity activity, Result result) {
@@ -75,13 +84,70 @@ public class VodActivity extends BaseActivity implements TypeAdapter.OnClickList
 
     @Override
     protected void initView(Bundle savedInstanceState) {
+        setTitle();
         setRecyclerView();
         setTypes();
         setPager();
+        setViewModel();
+    }
+
+    // 左上角显示当前爬虫名：点按（遥控确认）弹出全部爬虫列表切换，
+    // 左右键直接切上一个/下一个，上键刷新，与 Home 标题行为一致。
+    private void setTitle() {
+        Site site = VodConfig.get().getSite(getKey());
+        if (TextUtils.isEmpty(site.getName())) site = VodConfig.get().getHome();
+        if (!TextUtils.isEmpty(site.getName())) mBinding.title.setText(site.getName());
+    }
+
+    private void setViewModel() {
+        mViewModel = new ViewModelProvider(this).get(SiteViewModel.class);
+        mViewModel.getResult().observe(this, result -> {
+            if (mPendingSite == null) return;
+            Site site = mPendingSite;
+            mPendingSite = null;
+            Notify.dismiss();
+            if (result == null || result.getTypes().isEmpty()) {
+                // 新爬虫无分类/加载失败：留在当前界面，并把 home 还原回当前爬虫。
+                VodConfig.get().setHome(VodConfig.get().getSite(getKey()));
+                setTitle();
+                Notify.show(site.getName() + " 加载失败");
+                return;
+            }
+            // 用新爬虫的分类重开本界面（finish 旧的，返回键仍直接回 Home），
+            // 避免 ViewPager 按位置复用旧爬虫的 FolderFragment。
+            start(this, site.getKey(), result);
+            finish();
+        });
+    }
+
+    @Override
+    public void showDialog() {
+        SiteDialog.create().show(this);
+    }
+
+    @Override
+    public void onRefresh() {
+        switchSite(VodConfig.get().getSite(getKey()), true);
+    }
+
+    @Override
+    public void setSite(Site item) {
+        switchSite(item, false);
+    }
+
+    private void switchSite(Site item, boolean force) {
+        if (item == null || item.isEmpty() || mPendingSite != null) return;
+        if (!force && item.getKey().equals(getKey())) return;
+        mPendingSite = item;
+        VodConfig.get().setHome(item);
+        mBinding.title.setText(item.getName());
+        Notify.progress(this);
+        mViewModel.homeContent();
     }
 
     @Override
     protected void initEvent() {
+        mBinding.title.setListener(this);
         mBinding.pager.addOnPageChangeListener(new ViewPager.SimpleOnPageChangeListener() {
             @Override
             public void onPageSelected(int position) {
@@ -162,6 +228,7 @@ public class VodActivity extends BaseActivity implements TypeAdapter.OnClickList
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         if (KeyUtil.isMenuKey(event)) updateFilter();
+        if (KeyUtil.isActionDown(event) && KeyUtil.isDownKey(event) && getCurrentFocus() == mBinding.title) return mBinding.recycler.requestFocus();
         return super.dispatchKeyEvent(event);
     }
 

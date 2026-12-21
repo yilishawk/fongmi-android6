@@ -7,10 +7,10 @@ import android.os.Bundle;
 import android.text.TextUtils;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.ViewGroup;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import androidx.core.splashscreen.SplashScreen;
 import androidx.leanback.widget.ArrayObjectAdapter;
 import androidx.leanback.widget.FocusHighlight;
 import androidx.leanback.widget.HorizontalGridView;
@@ -29,6 +29,7 @@ import com.fongmi.android.tv.api.config.LiveConfig;
 import com.fongmi.android.tv.api.config.VodConfig;
 import com.fongmi.android.tv.api.config.WallConfig;
 import com.fongmi.android.tv.bean.Cache;
+import com.fongmi.android.tv.bean.Class;
 import com.fongmi.android.tv.bean.Config;
 import com.fongmi.android.tv.bean.Func;
 import com.fongmi.android.tv.bean.History;
@@ -49,8 +50,10 @@ import com.fongmi.android.tv.server.Server;
 import com.fongmi.android.tv.service.DLNARendererService;
 import com.fongmi.android.tv.service.PlaybackService;
 import com.fongmi.android.tv.ui.adapter.BaseDiffCallback;
+import com.fongmi.android.tv.ui.adapter.TypeAdapter;
 import com.fongmi.android.tv.ui.base.BaseActivity;
 import com.fongmi.android.tv.ui.custom.CustomRowPresenter;
+import com.fongmi.android.tv.ui.custom.CustomScroller;
 import com.fongmi.android.tv.ui.custom.CustomSelector;
 import com.fongmi.android.tv.ui.custom.CustomTitleView;
 import com.fongmi.android.tv.ui.dialog.SiteDialog;
@@ -75,11 +78,19 @@ import org.greenrobot.eventbus.Subscribe;
 import org.greenrobot.eventbus.ThreadMode;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 
-public class HomeActivity extends BaseActivity implements CustomTitleView.Listener, VodPresenter.OnClickListener, FuncPresenter.OnClickListener, HistoryPresenter.OnClickListener {
+public class HomeActivity extends BaseActivity implements CustomTitleView.Listener, VodPresenter.OnClickListener, FuncPresenter.OnClickListener, HistoryPresenter.OnClickListener, TypeAdapter.OnClickListener {
+
+    // 「首页」伪页签的 typeId，与爬虫真实分类区分开。
+    private static final String HOME_TAB_ID = "__home__";
+    private static final int PENDING_NONE = 0;
+    private static final int PENDING_HOME = 1;
+    private static final int PENDING_CATEGORY = 2;
+    private static final int PENDING_CATEGORY_MORE = 3;
 
     private ActivityHomeBinding mBinding;
     private ArrayObjectAdapter mHistoryAdapter;
@@ -88,7 +99,20 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
     private HistoryPresenter mPresenter;
     private SiteViewModel mViewModel;
     private Result mResult;
+    private Result mHomeResult;
     private Clock mClock;
+    private TypeAdapter mTabAdapter;
+    private View mTabOldView;
+    private int mCurrentTab;
+    private int pendingResult = PENDING_NONE;
+    private boolean previewingCategory;
+    private List<Object> mHomeRows;
+    private String mPreviewTypeId;
+    private ArrayObjectAdapter mPreviewLast;
+    // 分类预览翻页（借鉴 webhtv-android6）：单 RecyclerView 承载首页行与分类行，
+    // 不再用 hide/show 的 FolderFragment——切回已缓存分类时 fragment 视图/焦点
+    // 状态不可靠，正是右→左第一分类空列表的来源。
+    private final CustomScroller mScroller = new CustomScroller(this::onLoadMore);
 
     private Site getHome() {
         return VodConfig.get().getHome();
@@ -111,19 +135,21 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
-        SplashScreen.installSplashScreen(this);
         super.onCreate(savedInstanceState);
     }
 
     @Override
     protected void initView(Bundle savedInstanceState) {
+        // 合并界面：启动即当前爬虫界面（爬虫名 + 首页/分类页签），不再跳点播界面。
         mResult = Result.empty();
+        mHomeResult = Result.empty();
         mClock = Clock.create(mBinding.clock);
         mBinding.progressLayout.showProgress();
         PermissionUtil.requestNotify(this);
         DLNARendererService.start(this);
         Updater.create().start(this);
         setRecyclerView();
+        setTabs();
         setViewModel();
         setAdapter();
         initConfig();
@@ -137,10 +163,188 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
         mBinding.recycler.addOnChildViewHolderSelectedListener(new OnChildViewHolderSelectedListener() {
             @Override
             public void onChildViewHolderSelected(@NonNull RecyclerView parent, @Nullable RecyclerView.ViewHolder child, int position, int subposition) {
-                mBinding.toolbar.setVisibility(position == 0 ? View.VISIBLE : View.GONE);
+                if (mCurrentTab == 0 && !previewingCategory) mBinding.toolbar.setVisibility(position == 0 ? View.VISIBLE : View.GONE);
                 if (mPresenter.isDelete()) setHistoryDelete(false);
             }
         });
+        mBinding.tabs.addOnChildViewHolderSelectedListener(new OnChildViewHolderSelectedListener() {
+            @Override
+            public void onChildViewHolderSelected(@NonNull RecyclerView parent, @Nullable RecyclerView.ViewHolder child, int position, int subposition) {
+                if (child == null) return;
+                onTabSelected(child, position);
+            }
+        });
+        mBinding.tabs.setOnFocusChangeListener((v, hasFocus) -> {
+            if (hasFocus) mBinding.toolbar.setVisibility(mBinding.tabs.getSelectedPosition() <= 0 ? View.VISIBLE : View.GONE);
+        });
+    }
+
+    // 顶栏页签：首页 + 当前爬虫全部大分类。焦点落到哪个页签就立刻显示哪页，
+    // 不需要按确认（与照片里遥控右移即进分类列表一致）。
+    private void setTabs() {
+        mBinding.tabs.setHorizontalSpacing(ResUtil.dp2px(16));
+        mBinding.tabs.setRowHeight(ViewGroup.LayoutParams.WRAP_CONTENT);
+        mBinding.tabs.setAdapter(mTabAdapter = new TypeAdapter(this));
+        buildTabs(Result.empty());
+    }
+
+    private Class homeTab() {
+        Class item = new Class();
+        item.setTypeId(HOME_TAB_ID);
+        item.setTypeName("首页");
+        return item;
+    }
+
+    private boolean isHomeTab(Class item) {
+        return item != null && HOME_TAB_ID.equals(item.getTypeId());
+    }
+
+    // homeContent 结果到达（启动/切爬虫/刷新）时重建页签并回到首页页。
+    private void buildTabs(Result result) {
+        List<Class> items = new ArrayList<>();
+        items.add(homeTab());
+        if (result != null) items.addAll(result.getTypes());
+        mTabAdapter.addAll(items);
+        mCurrentTab = 0;
+        mBinding.tabs.setSelectedPosition(0);
+        mBinding.toolbar.setVisibility(View.VISIBLE);
+    }
+
+    private void onTabSelected(@Nullable RecyclerView.ViewHolder child, int position) {
+        if (mTabOldView != null) mTabOldView.setSelected(false);
+        if ((mTabOldView = child != null ? child.itemView : null) != null) mTabOldView.setSelected(true);
+        mCurrentTab = position;
+        mBinding.toolbar.setVisibility(position <= 0 ? View.VISIBLE : View.GONE);
+        if (position <= 0) {
+            App.removeCallbacks(mCategoryRunnable);
+            App.post(mHomeRunnable, 100);
+        } else {
+            App.removeCallbacks(mHomeRunnable);
+            App.post(mCategoryRunnable, 100);
+        }
+    }
+
+    private final Runnable mHomeRunnable = () -> exitPreview();
+
+    private final Runnable mCategoryRunnable = () -> {
+        int position = mBinding.tabs.getSelectedPosition();
+        if (position <= 0 || position >= mTabAdapter.getItemCount()) return;
+        if (!previewingCategory && pendingResult != PENDING_NONE) return;
+        loadCategory(mTabAdapter.get(position));
+    };
+
+    private Class getCurrentType() {
+        if (mCurrentTab <= 0 || mCurrentTab >= mTabAdapter.getItemCount()) return null;
+        return mTabAdapter.get(mCurrentTab);
+    }
+
+    private void clearContentRows() {
+        if (mAdapter.size() > 0) mAdapter.removeItems(0, mAdapter.size());
+    }
+
+    // 进入分类预览前快照首页行；连续换分类不重新快照。
+    private void enterPreview() {
+        if (previewingCategory) return;
+        mHomeRows = new ArrayList<>();
+        for (int i = 0; i < mAdapter.size(); i++) mHomeRows.add(mAdapter.get(i));
+        previewingCategory = true;
+        mBinding.toolbar.setVisibility(View.GONE);
+    }
+
+    // 退出预览：原样恢复首页行快照，零网络。
+    private void exitPreview() {
+        if (!previewingCategory) return;
+        previewingCategory = false;
+        pendingResult = PENDING_NONE;
+        mPreviewTypeId = null;
+        mPreviewLast = null;
+        mScroller.reset();
+        mBinding.toolbar.setVisibility(View.VISIBLE);
+        clearContentRows();
+        if (mHomeRows != null) {
+            mAdapter.addAll(0, mHomeRows);
+            mHomeRows = null;
+        }
+        mBinding.progressLayout.showContent();
+        getHistory();
+    }
+
+    // 整页重建（切爬虫/刷新）丢弃预览状态。
+    private void dropPreview() {
+        previewingCategory = false;
+        mHomeRows = null;
+        mPreviewTypeId = null;
+        mPreviewLast = null;
+        mScroller.reset();
+        mBinding.toolbar.setVisibility(View.VISIBLE);
+        mBinding.progressLayout.showContent();
+    }
+
+    private void loadCategory(Class type) {
+        if (type == null || type.getTypeId().isEmpty()) return;
+        enterPreview();
+        clearContentRows();
+        mPreviewTypeId = type.getTypeId();
+        mPreviewLast = null;
+        mScroller.reset();
+        mBinding.progressLayout.showProgress();
+        pendingResult = PENDING_CATEGORY;
+        mViewModel.categoryContent(getHome().getKey(), type.getTypeId(), "1", true, new HashMap<>());
+    }
+
+    private boolean onLoadMore(String page) {
+        if (!previewingCategory || mPreviewTypeId == null || pendingResult != PENDING_NONE) return false;
+        pendingResult = PENDING_CATEGORY_MORE;
+        mViewModel.categoryContent(getHome().getKey(), mPreviewTypeId, page, true, new HashMap<>());
+        return true;
+    }
+
+    private void endPreviewLoading(Result result) {
+        if (!previewingCategory) return;
+        mScroller.endLoading(result);
+        if (result.getList().isEmpty()) return;
+        if (!mScroller.isDisable() && mAdapter.size() < 5) mScroller.checkMore();
+    }
+
+    private void appendPreviewPage(Result result) {
+        Style style = result.getStyle(getHome().getStyle());
+        List<Vod> items = result.getList();
+        if (style.isList()) {
+            mAdapter.addAll(mAdapter.size(), items);
+            return;
+        }
+        if (mPreviewLast != null && !items.isEmpty()) {
+            int room = Product.getColumn(style) - mPreviewLast.size();
+            if (room > 0) {
+                int take = Math.min(room, items.size());
+                mPreviewLast.addAll(mPreviewLast.size(), items.subList(0, take));
+                items = items.subList(take, items.size());
+            }
+        }
+        if (items.isEmpty()) return;
+        mAdapter.addAll(mAdapter.size(), buildGridRows(items, style));
+    }
+
+    private List<ListRow> buildGridRows(List<Vod> items, Style style) {
+        List<ListRow> rows = new ArrayList<>();
+        VodPresenter presenter = new VodPresenter(this, style);
+        for (List<Vod> part : Lists.partition(items, Product.getColumn(style))) {
+            ArrayObjectAdapter adapter = new ArrayObjectAdapter(presenter);
+            adapter.addAll(0, part);
+            rows.add(new ListRow(adapter));
+        }
+        mPreviewLast = rows.isEmpty() ? null : (ArrayObjectAdapter) rows.get(rows.size() - 1).getAdapter();
+        return rows;
+    }
+
+    private void selectTab(int position) {
+        mBinding.tabs.setSelectedPosition(position);
+        mCurrentTab = position;
+        if (position == 0) exitPreview();
+        mBinding.tabs.requestFocus();
+    }
+
+    public void closeFilter() {
     }
 
     private void checkAction(Intent intent) {
@@ -173,20 +377,45 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
         selector.addPresenter(ListRow.class, new CustomRowPresenter(16, FocusHighlight.ZOOM_FACTOR_SMALL, HorizontalGridView.FOCUS_SCROLL_ALIGNED), HistoryPresenter.class);
         mBinding.recycler.setAdapter(new ItemBridgeAdapter(mAdapter = new ArrayObjectAdapter(selector)));
         mBinding.recycler.setVerticalSpacing(ResUtil.dp2px(16));
+        mBinding.recycler.addOnScrollListener(mScroller);
     }
 
     private void setViewModel() {
         mViewModel = new ViewModelProvider(this).get(SiteViewModel.class);
-        mViewModel.getResult().observe(this, result -> {
-            mAdapter.remove("progress");
-            addVideo(mResult = result);
+        mViewModel.getResult().observe(this, this::onResult);
+    }
+
+    private void onResult(Result result) {
+        if (result == null || pendingResult == PENDING_NONE) return;
+        if (pendingResult == PENDING_CATEGORY_MORE) {
+            pendingResult = PENDING_NONE;
+            if (!previewingCategory) return;
+            mResult = result;
+            appendPreviewPage(result);
+            endPreviewLoading(result);
+            return;
+        }
+        boolean category = pendingResult == PENDING_CATEGORY;
+        pendingResult = PENDING_NONE;
+        if (previewingCategory) clearContentRows();
+        else mAdapter.remove("progress");
+        if (!category) {
             Cache.clear().put(result);
-        });
+            buildTabs(mHomeResult = result);
+        }
+        mResult = result;
+        addVideo(result, category);
     }
 
     private void setAdapter() {
         mHistoryAdapter = new ArrayObjectAdapter(mPresenter = new HistoryPresenter(this));
-        mAdapter.add(new ListRow(mFuncAdapter = new ArrayObjectAdapter(new FuncPresenter(this))));
+        mFuncAdapter = new ArrayObjectAdapter(new FuncPresenter(this));
+        resetContentRows();
+    }
+
+    private void resetContentRows() {
+        mAdapter.clear();
+        mAdapter.add(new ListRow(mFuncAdapter));
         mAdapter.add(R.string.home_history);
         mAdapter.add(R.string.home_recommend);
     }
@@ -237,39 +466,39 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
     private void setFocus() {
         mBinding.title.setSelected(true);
         App.post(() -> mBinding.title.setFocusable(true), 500);
-        if (!mBinding.title.hasFocus()) mBinding.recycler.requestFocus();
+        if (!mBinding.title.hasFocus()) mBinding.tabs.requestFocus();
     }
 
     private void getVideo() {
         mResult = Result.empty();
-        int index = getRecommendIndex();
-        boolean gone = mAdapter.indexOf("progress") == -1;
-        boolean hasItem = gone && mAdapter.size() > index;
-        if (hasItem) mAdapter.removeItems(index, mAdapter.size() - index);
-        if (gone) mAdapter.add("progress");
+        mHomeResult = Result.empty();
+        dropPreview();
+        resetContentRows();
+        getHistory();
+        mBinding.tabs.setSelectedPosition(0);
+        mCurrentTab = 0;
+        mAdapter.add("progress");
+        pendingResult = PENDING_HOME;
         mViewModel.homeContent();
     }
 
-    private void addVideo(Result result) {
+    private void addVideo(Result result, boolean category) {
         Style style = result.getStyle(getHome().getStyle());
-        if (style.isList()) mAdapter.addAll(mAdapter.size(), result.getList());
-        else addGrid(result.getList(), style);
-    }
-
-    private void addGrid(List<Vod> items, Style style) {
-        List<ListRow> rows = new ArrayList<>();
-        VodPresenter presenter = new VodPresenter(this, style);
-        for (List<Vod> part : Lists.partition(items, Product.getColumn(style))) {
-            ArrayObjectAdapter adapter = new ArrayObjectAdapter(presenter);
-            adapter.addAll(0, part);
-            rows.add(new ListRow(adapter));
+        List<Object> rows = new ArrayList<>();
+        if (style.isList()) rows.addAll(result.getList());
+        else rows.addAll(buildGridRows(result.getList(), style));
+        if (!previewingCategory) {
+            mAdapter.addAll(mAdapter.size(), rows);
+            return;
         }
-        mAdapter.addAll(mAdapter.size(), rows);
+        mAdapter.addAll(0, rows);
+        if (rows.isEmpty()) mBinding.progressLayout.showEmpty();
+        else mBinding.progressLayout.showContent();
+        endPreviewLoading(result);
     }
 
     private void setFunc() {
         List<Func> items = new ArrayList<>();
-        items.add(Func.create(R.string.home_vod));
         if (LiveConfig.hasUrl()) items.add(Func.create(R.string.home_live));
         items.add(Func.create(R.string.home_search));
         items.add(Func.create(R.string.home_keep));
@@ -283,6 +512,7 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
     }
 
     private void getHistory(boolean renew) {
+        if (previewingCategory) return;
         List<History> items = History.get();
         int historyIndex = getHistoryIndex();
         int recommendIndex = getRecommendIndex();
@@ -348,6 +578,10 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
                 getVideo();
                 getHistory(true);
                 break;
+            case CATEGORY:
+                Class type = getCurrentType();
+                if (previewingCategory && type != null) loadCategory(type);
+                break;
         }
     }
 
@@ -388,7 +622,7 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
 
     @Override
     public void onItemClick(Func item) {
-        if (item.getResId() == R.string.home_vod) VodActivity.start(this, mResult);
+        if (item.getResId() == R.string.home_vod) selectTab(mTabAdapter.getItemCount() > 1 ? 1 : 0);
         else if (item.getResId() == R.string.home_live) LiveActivity.start(this);
         else if (item.getResId() == R.string.home_keep) KeepActivity.start(this);
         else if (item.getResId() == R.string.home_push) PushActivity.start(this);
@@ -432,6 +666,9 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
 
     @Override
     public void showDialog() {
+        // 取消待执行的页签切换；SiteDialog 走 webhtv 的直弹+壳先行路径。
+        App.removeCallbacks(mHomeRunnable);
+        App.removeCallbacks(mCategoryRunnable);
         SiteDialog.create().show(this);
     }
 
@@ -445,10 +682,27 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
         VodConfig.get().setHome(item);
     }
 
+    // 页签点击：首页唤起爬虫列表；分类页签进完整分类页（筛选在那里，与 webhtv 一致）。
+    @Override
+    public void onItemClick(Class item) {
+        if (isHomeTab(item)) showDialog();
+        else if (mHomeResult != null && !mHomeResult.getTypes().isEmpty()) VodActivity.start(this, getHome().getKey(), mHomeResult);
+    }
+
+    @Override
+    public void onRefresh(Class item) {
+        if (isHomeTab(item)) getVideo();
+        else onItemClick(item);
+    }
+
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        if (KeyUtil.isMenuKey(event)) showDialog();
-        if (KeyUtil.isActionDown(event) & KeyUtil.isDownKey(event) && getCurrentFocus() == mBinding.title) return mBinding.recycler.getChildAt(0).requestFocus();
+        if (KeyUtil.isMenuKey(event)) {
+            Class type = getCurrentType();
+            if (type != null) onItemClick(type);
+            else showDialog();
+        }
+        if (KeyUtil.isActionDown(event) && KeyUtil.isDownKey(event) && getCurrentFocus() == mBinding.title) return mBinding.tabs.requestFocus();
         return super.dispatchKeyEvent(event);
     }
 
@@ -466,7 +720,10 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
 
     @Override
     protected void onBackInvoked() {
-        if (mBinding.progressLayout.isProgress()) {
+        if (previewingCategory) {
+            if (mBinding.recycler.getSelectedPosition() != 0) mBinding.recycler.scrollToPosition(0);
+            else selectTab(0);
+        } else if (mBinding.progressLayout.isProgress()) {
             showContent();
         } else if (mPresenter.isDelete()) {
             setHistoryDelete(false);
