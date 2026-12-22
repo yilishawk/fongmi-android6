@@ -14,7 +14,8 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * MPV「智能去广」的广告区间计划：只识别、不删片。
+ * MPV「智能去广」的广告区间计划：识别区间供 seek 跳过；实验分支另有
+ * {@link #deleteAds} 代理删段（借鉴 EXO，严格放弃条件，见该方法）。
  *
  * <p>为什么不照搬 EXO 的做法：EXO 的去广在 media3 fork 的 HLS 解析器里，
  * 解析清单时直接删掉广告分片，再靠 TimestampAdjuster 把各不连续段对齐到
@@ -283,9 +284,24 @@ public final class HlsAdTimeline {
         String byteRange = "";
         boolean discontinuity = false;
         boolean ended = false;
+        String deleteBail = null;
+        String[] lines = content.split("\\r?\\n", -1);
+        int blockStart = -1; // 首分片标签块起点在首个 EXTINF 处定，清单头不进分片块
         try {
-            for (String raw : content.split("\\r?\\n")) {
-                String line = raw.trim();
+            for (int lineIndex = 0; lineIndex < lines.length; lineIndex++) {
+                String line = lines[lineIndex].trim();
+                // 删段放弃条件（只影响 deleteAds，不影响 seek 跳过计划）：
+                // 加密/IV、byterange、MAP、PDT/cue 引用、discontinuity 序号
+                // 在删段后语义都会变，任一出现整表不删。
+                if (deleteBail == null) {
+                    if (line.startsWith("#EXT-X-KEY:")) deleteBail = "key";
+                    else if (line.startsWith("#EXT-X-BYTERANGE:")) deleteBail = "byterange";
+                    else if (line.startsWith("#EXT-X-MAP:")) deleteBail = "map";
+                    else if (line.startsWith("#EXT-X-PROGRAM-DATE-TIME")) deleteBail = "pdt";
+                    else if (line.startsWith("#EXT-X-CUE") || line.startsWith("#EXT-X-DATERANGE")
+                            || line.startsWith("#EXT-X-SCTE") || line.startsWith("#EXT-X-ASSET")) deleteBail = "cue";
+                    else if (line.startsWith("#EXT-X-DISCONTINUITY-SEQUENCE")) deleteBail = "discontinuity-sequence";
+                }
                 if (line.startsWith("#EXT-X-STREAM-INF:")
                         || line.startsWith("#EXT-X-PART:")
                         || line.startsWith("#EXT-X-SKIP:")
@@ -296,6 +312,7 @@ public final class HlsAdTimeline {
                     discontinuity = true;
                 } else if (line.startsWith("#EXTINF:")) {
                     if (ended || durationUs >= 0) return null;
+                    if (blockStart < 0) blockStart = lineIndex;
                     int comma = line.indexOf(',');
                     String value = line.substring(8, comma < 0 ? line.length() : comma).trim();
                     if (value.length() > 48) return null;
@@ -309,17 +326,19 @@ public final class HlsAdTimeline {
                 } else if (!line.isEmpty() && !line.startsWith("#")) {
                     if (ended || durationUs <= 0 || segments.size() >= MAX_SEGMENTS) return null;
                     totalUs = Math.addExact(totalUs, durationUs);
-                    segments.add(new Segment(line, resolve(playlistUrl, line), durationUs, byteRange, discontinuity));
+                    segments.add(new Segment(line, resolve(playlistUrl, line), durationUs, byteRange,
+                            discontinuity, blockStart, lineIndex));
                     durationUs = -1;
                     byteRange = "";
                     discontinuity = false;
+                    blockStart = lineIndex + 1;
                 }
             }
         } catch (IllegalArgumentException | ArithmeticException e) {
             return null;
         }
         if (!ended || durationUs >= 0 || segments.isEmpty()) return null;
-        return new Playlist(segments, totalUs);
+        return new Playlist(segments, totalUs, lines, deleteBail);
     }
 
     private static String resolve(String base, String uri) {
@@ -328,6 +347,145 @@ public final class HlsAdTimeline {
             return URI.create(base).resolve(uri).toString();
         } catch (Throwable e) {
             return uri;
+        }
+    }
+
+
+    // ------------------------------------------------------------------ 代理删段（实验）
+
+    /**
+     * 借鉴 EXO：在代理转发 media playlist 前直接删掉广告分片，mpv 拿到的
+     * 清单里没有广告段——不闪、不用 seek、不用冻结。代价是时间轴变短
+     * （总时长减去广告总长，广告后位置整体前移），且删段后正文分片的
+     * 原始 PTS 偏移要靠 ffmpeg 在 discontinuity 处归一化，未经真机证明，
+     * 故只在实验分支启用且放弃条件比 seek 跳过严得多。
+     *
+     * <p>放弃（返回 bail 原因，调用方退回原清单 + seek 跳过）：非点播/
+     * master/直播（parse 已挡）、含 EXT-X-KEY / BYTERANGE / MAP /
+     * PROGRAM-DATE-TIME / CUE·DATERANGE·SCTE / DISCONTINUITY-SEQUENCE、
+     * 检测无候选或身份歧义、候选删光全部、任一候选块或合并区间 &gt;120 秒。
+     * 独立 rendition / 多变体由代理层放弃（本类只看单份清单）。</p>
+     *
+     * <p>删段时：广告分片的整个标签块（EXTINF/注释/discontinuity/URI）
+     * 一并删除；每个删除段之后第一个保留分片前保留恰好一个
+     * EXT-X-DISCONTINUITY（给 ffmpeg 时间戳归一化的信号），片头/片尾
+     * 删除段不留 discontinuity；EXT-X-MEDIA-SEQUENCE 原样保留（无 KEY
+     * 时序号只影响 IV，此处已放弃含 KEY 清单）。</p>
+     */
+    public static DeleteResult deleteAds(String text, String playlistUrl) {
+        try {
+            Playlist playlist = parse(text, playlistUrl);
+            if (playlist == null) return DeleteResult.bail("not-vod-media");
+            if (playlist.deleteBail != null) return DeleteResult.bail(playlist.deleteBail);
+            boolean[] ads = findAdsByPrefix(playlist);
+            String method = "prefix";
+            if (ads == null) {
+                ads = findAdsByDiscontinuity(playlist);
+                method = "discontinuity";
+            }
+            if (ads == null) return DeleteResult.bail("no-candidate");
+            // 与 build() 相同的身份歧义/删光护栏，但 >120 秒整表放弃不删
+            // （seek 跳过可以只保留长块，删段删一半会让时间轴更难解释）。
+            Map<String, Boolean> identityClass = new HashMap<>();
+            int kept = 0;
+            for (int i = 0; i < playlist.segments.size(); i++) {
+                Segment segment = playlist.segments.get(i);
+                String identity = segment.uri + '\n' + segment.durationUs + '\n' + segment.byteRange;
+                Boolean previous = identityClass.put(identity, ads[i]);
+                if (previous != null && previous != ads[i]) return DeleteResult.bail("ambiguous");
+                if (!ads[i]) kept++;
+            }
+            if (kept == 0) return DeleteResult.bail("all-ads");
+            long runUs = 0;
+            long deletedUs = 0;
+            int deleted = 0;
+            for (int i = 0; i < playlist.segments.size(); i++) {
+                if (ads[i]) {
+                    runUs += playlist.segments.get(i).durationUs;
+                    deletedUs += playlist.segments.get(i).durationUs;
+                    deleted++;
+                    if (runUs > MAX_AUTO_SKIP_BLOCK_US) return DeleteResult.bail("block-too-long");
+                } else {
+                    runUs = 0;
+                }
+            }
+            if (deleted == 0) return DeleteResult.bail("no-candidate");
+            return new DeleteResult(renderDeleted(playlist, ads), null, deleted, deletedUs / 1000, method);
+        } catch (Throwable e) {
+            return DeleteResult.bail("error");
+        }
+    }
+
+    /** 按分片标签块拼删段后清单；保留分片的标签原样，拼接处补一个 discontinuity。 */
+    private static String renderDeleted(Playlist playlist, boolean[] ads) {
+        StringBuilder out = new StringBuilder();
+        int firstBlockStart = playlist.segments.get(0).blockStartLine;
+        for (int i = 0; i < firstBlockStart; i++) out.append(playlist.lines[i]).append('\n');
+        boolean splicePending = false;
+        boolean wroteSegment = false;
+        for (int i = 0; i < playlist.segments.size(); i++) {
+            Segment segment = playlist.segments.get(i);
+            if (ads[i]) {
+                splicePending = true;
+                continue;
+            }
+            boolean discontinuityWritten = false;
+            for (int line = segment.blockStartLine; line <= segment.uriLine; line++) {
+                String trimmed = playlist.lines[line].trim();
+                if (trimmed.equals("#EXT-X-DISCONTINUITY")) {
+                    // 拼接处只留一个；无拼接的原始 discontinuity 原样保留。
+                    if (splicePending && wroteSegment && !discontinuityWritten) {
+                        out.append("#EXT-X-DISCONTINUITY\n");
+                        discontinuityWritten = true;
+                    } else if (!splicePending) {
+                        out.append(playlist.lines[line]).append('\n');
+                        discontinuityWritten = true;
+                    }
+                    continue;
+                }
+                if (splicePending && wroteSegment && !discontinuityWritten
+                        && trimmed.startsWith("#EXTINF:")) {
+                    out.append("#EXT-X-DISCONTINUITY\n");
+                    discontinuityWritten = true;
+                }
+                out.append(playlist.lines[line]).append('\n');
+            }
+            splicePending = false;
+            wroteSegment = true;
+        }
+        int lastUri = playlist.segments.get(playlist.segments.size() - 1).uriLine;
+        for (int i = lastUri + 1; i < playlist.lines.length; i++) {
+            String trimmed = playlist.lines[i].trim();
+            if (trimmed.equals("#EXT-X-DISCONTINUITY")) continue;
+            out.append(playlist.lines[i]);
+            if (i < playlist.lines.length - 1) out.append('\n');
+        }
+        return out.toString();
+    }
+
+    /** {@link #deleteAds} 结果：成功带删段后清单，放弃带原因。 */
+    public static final class DeleteResult {
+
+        public final String text;
+        public final String bailReason;
+        public final int deletedSegments;
+        public final long deletedMs;
+        public final String method;
+
+        private DeleteResult(String text, String bailReason, int deletedSegments, long deletedMs, String method) {
+            this.text = text;
+            this.bailReason = bailReason;
+            this.deletedSegments = deletedSegments;
+            this.deletedMs = deletedMs;
+            this.method = method;
+        }
+
+        static DeleteResult bail(String reason) {
+            return new DeleteResult(null, reason, 0, 0, null);
+        }
+
+        public boolean deleted() {
+            return text != null;
         }
     }
 
@@ -458,13 +616,19 @@ public final class HlsAdTimeline {
         final long durationUs;
         final String byteRange;
         final boolean discontinuityBefore;
+        /** 本分片标签块起始行（上一分片 URI 的下一行）与 URI 行，删段用。 */
+        final int blockStartLine;
+        final int uriLine;
 
-        Segment(String uri, String resolvedUri, long durationUs, String byteRange, boolean discontinuityBefore) {
+        Segment(String uri, String resolvedUri, long durationUs, String byteRange,
+                boolean discontinuityBefore, int blockStartLine, int uriLine) {
             this.uri = uri;
             this.resolvedUri = resolvedUri;
             this.durationUs = durationUs;
             this.byteRange = byteRange;
             this.discontinuityBefore = discontinuityBefore;
+            this.blockStartLine = blockStartLine;
+            this.uriLine = uriLine;
         }
     }
 
@@ -472,10 +636,15 @@ public final class HlsAdTimeline {
 
         final List<Segment> segments;
         final long totalUs;
+        final String[] lines;
+        /** 非 null 表示含删段不安全标签，值为原因（key/byterange/map/pdt/cue/...）。 */
+        final String deleteBail;
 
-        Playlist(List<Segment> segments, long totalUs) {
+        Playlist(List<Segment> segments, long totalUs, String[] lines, String deleteBail) {
             this.segments = segments;
             this.totalUs = totalUs;
+            this.lines = lines;
+            this.deleteBail = deleteBail;
         }
     }
 }
