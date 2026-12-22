@@ -309,6 +309,12 @@
     <string name="player_aac_track">Prefer aac track</string>
     <string name="player_adblock">Remove ads</string>
     <string name="player_adblock_toast">Ad removal notice</string>
+    <string name="player_osd">On-screen display</string>
+    <string name="osd_title">Title</string>
+    <string name="osd_size">Resolution</string>
+    <string name="osd_clock">Time</string>
+    <string name="osd_progress">Progress</string>
+    <string name="osd_speed">Network speed</string>
     <string name="player_tunnel">Tunnel mode</string>
     <string name="player_buffer">Buffer time</string>
     <string name="player_decode_setting">Decode setting</string>

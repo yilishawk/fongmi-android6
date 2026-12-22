@@ -655,6 +655,7 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
     public void renderPlaybackMetadata(MediaMetadata metadata) {
         if (service() != null && isOwner()) player().setMetadata(metadata);
         mBinding.widget.title.setText(metadata.displayTitle);
+        mBinding.widget.osdTitle.setText(metadata.displayTitle);
         mBinding.widget.title.setSelected(true);
     }
 
@@ -1054,6 +1055,7 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
 
     private void showInfo() {
         mBinding.widget.top.setVisibility(View.VISIBLE);
+        updateOsd();
         mBinding.widget.center.setVisibility(View.VISIBLE);
         mBinding.widget.duration.setText(player().getDurationTime());
         mBinding.widget.position.setText(player().getPositionTime(0));
@@ -1062,10 +1064,12 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
     private void hideInfo() {
         mBinding.widget.top.setVisibility(View.GONE);
         mBinding.widget.center.setVisibility(View.GONE);
+        updateOsd();
     }
 
     private void showControl(View view) {
         mBinding.control.getRoot().setVisibility(View.VISIBLE);
+        updateOsd();
         view.requestFocus();
         setR1Callback();
     }
@@ -1073,7 +1077,26 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
     private void hideControl() {
         mBinding.control.getRoot().setVisibility(View.GONE);
         App.removeCallbacks(mR1);
+        updateOsd();
     }
+    // 常驻屏显：控制层（或暂停信息层）显示时隐藏，避免同类信息双份；其余时间按屏显设置开关显示。
+    private void updateOsd() {
+        boolean show = !isVisible(mBinding.control.getRoot()) && !isVisible(mBinding.widget.top);
+        mBinding.widget.osdTitle.setVisibility(PlayerSetting.isOsdTitle() ? View.VISIBLE : View.GONE);
+        mBinding.widget.osdSize.setVisibility(PlayerSetting.isOsdSize() ? View.VISIBLE : View.GONE);
+        mBinding.widget.osdClock.setVisibility(PlayerSetting.isOsdClock() ? View.VISIBLE : View.GONE);
+        mBinding.widget.osdProgress.setVisibility(PlayerSetting.isOsdProgress() ? View.VISIBLE : View.GONE);
+        mBinding.widget.osdSpeed.setVisibility(PlayerSetting.isOsdSpeed() ? View.VISIBLE : View.GONE);
+        boolean any = PlayerSetting.isOsdTitle() || PlayerSetting.isOsdSize() || PlayerSetting.isOsdClock() || PlayerSetting.isOsdProgress() || PlayerSetting.isOsdSpeed();
+        mBinding.widget.osd.setVisibility(show && any ? View.VISIBLE : View.GONE);
+    }
+
+    private void refreshOsd() {
+        if (PlayerSetting.isOsdProgress()) mBinding.widget.osdProgress.setText(player().getPositionTime(0) + " / " + player().getDurationTime());
+        if (PlayerSetting.isOsdSpeed()) Traffic.setSpeed(mBinding.widget.osdSpeed);
+        updateOsd();
+    }
+
 
     private void hideCenter() {
         mBinding.widget.action.setImageResource(R.drawable.ic_widget_play);
@@ -1245,6 +1268,7 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
     @Override
     protected void onSizeChanged(VideoSize size) {
         mBinding.widget.size.setText(player().getSizeText());
+        mBinding.widget.osdSize.setText(player().getSizeText());
     }
 
     @Override
@@ -1253,6 +1277,8 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
         long position = player().getPosition();
         long duration = player().getDuration();
         if (position < 0 || duration <= 0) return;
+        mBinding.widget.osdClock.setText(mBinding.widget.clock.getText());
+        refreshOsd();
         mVod.onTimeChanged(time, position, duration);
     }
 

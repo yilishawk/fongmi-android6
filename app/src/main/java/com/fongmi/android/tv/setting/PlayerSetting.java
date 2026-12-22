@@ -119,6 +119,18 @@ public class PlayerSetting {
         return getBackground() == 2;
     }
 
+    // 屏显（常驻 OSD）：默认全关 = 现行为，用户在屏显设置里开哪项常驻哪项。
+    public static boolean isOsdTitle() { return Prefers.getBoolean("osd_title"); }
+    public static void putOsdTitle(boolean v) { Prefers.put("osd_title", v); }
+    public static boolean isOsdSize() { return Prefers.getBoolean("osd_size"); }
+    public static void putOsdSize(boolean v) { Prefers.put("osd_size", v); }
+    public static boolean isOsdClock() { return Prefers.getBoolean("osd_clock"); }
+    public static void putOsdClock(boolean v) { Prefers.put("osd_clock", v); }
+    public static boolean isOsdProgress() { return Prefers.getBoolean("osd_progress"); }
+    public static void putOsdProgress(boolean v) { Prefers.put("osd_progress", v); }
+    public static boolean isOsdSpeed() { return Prefers.getBoolean("osd_speed"); }
+    public static void putOsdSpeed(boolean v) { Prefers.put("osd_speed", v); }
+
     public static int getBuffer() {
         return Math.clamp(Prefers.getInt("buffer"), MIN_BUFFER, MAX_BUFFER);
     }
