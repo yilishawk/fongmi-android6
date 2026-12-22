@@ -21,6 +21,7 @@ import com.fongmi.android.tv.player.media.PlaySpec;
 import com.fongmi.android.tv.player.mpv.hls.HlsAdTimeline;
 import com.fongmi.android.tv.player.mpv.hls.MpvHlsProxy;
 import com.fongmi.android.tv.setting.Setting;
+import com.github.catvod.crawler.SpiderDebug;
 import com.github.catvod.utils.Path;
 
 import java.util.Locale;
@@ -87,7 +88,50 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
     // 保留原清单与原时间轴，位置进入代理识别出的广告区间时 seek 到区间末尾
     // （理由见 HlsAdTimeline）。media3 Player.Listener 没有周期位置回调，
     // 故用主线程 Handler 轮询；只查短区间列表，不新增解码/网络开销。
+    //
+    // 广告闪一下的消除：等位置进入广告才 seek，轮询间隔 + seek 生效延迟
+    // 期间广告首帧已上屏。b6 的 media3 mpvplayer 没有运行时改 mpv 选项
+    // （end/keep-open）的 API，上游 FongMi/TV 与 webhtv-android6 也都没有
+    // MPV 去广实现可移植，故在边界前 ADBLOCK_EARLY_LEAD_MS 毫秒提前 seek
+    // （按倍速缩放，代价是至多约 0.4 秒正文尾巴），且边界临近时把轮询
+    // 加密到 ADBLOCK_NEAR_INTERVAL_MS，平时保持低频不耗电。
+    //
+    // 提前量本身治不了闪：2026-12-22 用 lzcdn 真实清单核对，检测区间
+    // 精确（两段 25.76 秒中插，起点与 EXTINF 累积一致），闪是 seek 落地
+    // 竞态——跳过目标分片在广告之后、未被预缓冲，seek 需现取分片，落地
+    // 耗时超过提前量时广告首帧先上屏；xgplay 同为中插但落地快于提前量
+    // 故完美。加大提前量只是拿正文尾巴换概率（800ms 版即猜测，已撤回）。
+    // 确定性修法是冻结帧：边界前触发 seek 时先暂停，画面停在正文尾帧，
+    // seek 真正落地再恢复播放，落地多慢都不会露广告；超时未落地则恢复
+    // 播放并有限重试，绝不把用户冻在暂停态。
+    //
+    // 解冻判据不能用位置：2026-12-22 -3 包真机日志实证，seek 发出后
+    // 2-7ms onPositionDiscontinuity 就报告 pos=目标（pending seek 目标），
+    // 而 mpv hr-seek 36ms 后才开始、目标首帧约 390ms 后才上屏；按位置
+    // 解冻等于没冻结，播放继续越过边界、广告帧上屏。轮询
+    // getCurrentPosition 同理报告 pending 目标。故解冻只认能证明目标帧
+    // 已就绪的信号（见 checkAdblock 待落地段）：首帧回调、BUFFERING->
+    // READY 且缓冲越过目标、或 seek 已确认且缓冲越过目标后留足解码
+    // 重启宽限。discontinuity 只作 seek 已受理的记录，不解冻。
     private static final long ADBLOCK_CHECK_INTERVAL_MS = 250;
+    private static final long ADBLOCK_NEAR_INTERVAL_MS = 20;
+    private static final long ADBLOCK_NEAR_WINDOW_MS = 2_000;
+    private static final long ADBLOCK_EARLY_LEAD_MS = 400;
+    /** 冻结等待 seek 落地的上限；超时恢复播放，防 seek 丢失时卡死暂停。 */
+    private static final long ADBLOCK_FREEZE_TIMEOUT_MS = 4_000;
+    /** 同一区间 seek 未落地时的最大尝试次数（含首次）。 */
+    private static final int ADBLOCK_MAX_SKIP_ATTEMPTS = 2;
+    /**
+     * 无 BUFFERING 转换（目标已在缓存）时，seek 受理后解冻前的最短冻结。
+     * 真机日志中 in-cache seek 到目标首帧上屏约 390ms（解码器重配），
+     * 600ms 宽限覆盖之；冻结期间暂停不越界，代价只是多停一瞬。
+     */
+    private static final long ADBLOCK_LAND_GRACE_MS = 600;
+    /**
+     * 缓冲位置不可信（始终未越过目标）时的兜底宽限：seek 受理且状态
+     * 持续 READY 达此时长，seek 必已执行完毕。仍远小于冻结超时。
+     */
+    private static final long ADBLOCK_LAND_GRACE_LONG_MS = 1_500;
 
     private final Handler adblockHandler = new Handler(Looper.getMainLooper());
     private final HlsAdTimeline.SkipState adblockSkipState = new HlsAdTimeline.SkipState();
@@ -95,13 +139,26 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
     /** 本引擎刚发出的去广 seek 目标；用于区分用户手动 seek。-1 = 无。 */
     private long adblockSeekTargetMs = -1;
     private boolean adblockChecking;
+    /** 已发出、尚未确认落地的去广 seek 目标与发出时刻。-1 = 无。 */
+    private long adblockPendingTargetMs = -1;
+    private long adblockPendingFromMs;
+    private long adblockPendingSinceMs;
+    /** 本引擎为冻结帧暂停了播放，落地/超时后须恢复。 */
+    private boolean adblockFrozen;
+    /** 当前区间已尝试的去广 seek 次数，落地或手动 seek 后清零。 */
+    private int adblockSkipAttempts;
+    /** 去广 seek 已被播放器受理（discontinuity 报告目标）；不等于已落地。 */
+    private boolean adblockPendingSeekAck;
+    /** 待落地期间观察到 BUFFERING（目标需现取分片）。 */
+    private boolean adblockPendingSawBuffering;
+    /** 待落地期间收到首帧渲染回调（目标帧已上屏的最强证据）。 */
+    private boolean adblockPendingFirstFrame;
 
     private final Runnable adblockCheck = new Runnable() {
         @Override
         public void run() {
             if (!adblockChecking) return;
-            checkAdblock();
-            adblockHandler.postDelayed(this, ADBLOCK_CHECK_INTERVAL_MS);
+            adblockHandler.postDelayed(this, checkAdblock());
         }
     };
 
@@ -177,6 +234,7 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
         adblockSkipState.clear();
         adblockTimelineSeen = null;
         adblockSeekTargetMs = -1;
+        resetAdblockPending(false);
         startInternal(startPositionMs);
         startAdblockCheck();
     }
@@ -184,7 +242,7 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
     private void startAdblockCheck() {
         if (adblockChecking) return;
         adblockChecking = true;
-        adblockHandler.postDelayed(adblockCheck, ADBLOCK_CHECK_INTERVAL_MS);
+        adblockHandler.post(adblockCheck);
     }
 
     private void stopAdblockCheck() {
@@ -193,32 +251,173 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
         adblockSkipState.clear();
         adblockTimelineSeen = null;
         adblockSeekTargetMs = -1;
+        // 停止/释放时不恢复播放，只清冻结标记。
+        resetAdblockPending(false);
+    }
+
+    /** 清除待落地 seek 状态；resume=true 且正冻结时恢复播放。 */
+    private void resetAdblockPending(boolean resume) {
+        if (resume && adblockFrozen) player.setPlayWhenReady(true);
+        adblockFrozen = false;
+        adblockPendingTargetMs = -1;
+        adblockSkipAttempts = 0;
+        adblockPendingSeekAck = false;
+        adblockPendingSawBuffering = false;
+        adblockPendingFirstFrame = false;
+    }
+
+    @Override
+    public void onRenderedFirstFrame() {
+        if (adblockPendingTargetMs < 0) return;
+        adblockPendingFirstFrame = true;
+        adblockLog("adblock firstFrame target=" + adblockPendingTargetMs
+                + " cost=" + (System.currentTimeMillis() - adblockPendingSinceMs) + "ms");
+    }
+
+    @Override
+    public void onPlaybackStateChanged(int playbackState) {
+        if (adblockPendingTargetMs < 0) return;
+        if (playbackState == Player.STATE_BUFFERING) adblockPendingSawBuffering = true;
+        adblockLog("adblock state=" + playbackState + " target=" + adblockPendingTargetMs
+                + " cost=" + (System.currentTimeMillis() - adblockPendingSinceMs) + "ms"
+                + " sawBuffering=" + adblockPendingSawBuffering);
+    }
+
+    /** 去广计时日志进调试日志（SpiderDebug），供真机核对 seek 落地耗时。 */
+    private static void adblockLog(String message) {
+        Log.i(TAG, message);
+        if (SpiderDebug.isEnabled()) SpiderDebug.log(TAG, message);
     }
 
     /**
-     * 位置命中广告区间则精确 seek 到区间末尾。起播位置/用户拖动落入广告
-     * 也由这里兜住（计划就绪后首次检查即跳）。开关关闭时不跳——播放中
-     * 关掉开关，后续区间恢复正常播放。任何异常静默退回正常播放。
+     * 位置命中广告区间（或播放中临近区间起点）则精确 seek 到区间末尾。
+     * 起播位置/用户拖动落入广告也由这里兜住（计划就绪后首次检查即跳）。
+     * 开关关闭时不跳——播放中关掉开关，后续区间恢复正常播放。暂停时不
+     * 提前跳（不偷走用户停住的正文尾巴），但暂停在广告内仍跳出。
+     * 任何异常静默退回正常播放。
+     *
+     * @return 下一次检查的间隔：边界临近时加密，平时低频
      */
-    private void checkAdblock() {
+    private long checkAdblock() {
         try {
-            if (proxySessionId == null || !Setting.isAdblock()) return;
-            if (player.getPlaybackState() != Player.STATE_READY) return;
+            if (proxySessionId == null || !Setting.isAdblock()) {
+                // 开关中途关闭/代理摘除时若正冻结，必须恢复播放。
+                if (adblockFrozen) resetAdblockPending(true);
+                return ADBLOCK_CHECK_INTERVAL_MS;
+            }
+            // BUFFERING 时也查：片头广告/起播落入广告时，等 READY 才 seek
+            // 首帧已经上屏。IDLE/ENDED 不查（冻结标记直接清，不恢复）。
+            int state = player.getPlaybackState();
+            if (state != Player.STATE_READY && state != Player.STATE_BUFFERING) {
+                if (adblockFrozen) resetAdblockPending(false);
+                return ADBLOCK_CHECK_INTERVAL_MS;
+            }
             HlsAdTimeline timeline = MpvHlsProxy.adTimeline(proxySessionId);
             if (timeline != adblockTimelineSeen) {
-                // 计划变化（如切码率后变体计划不同）：旧的已跳记录作废。
+                // 计划变化（如切码率后变体计划不同、seek 时清单重取生成新
+                // 计划对象）：旧的已跳记录作废；但待落地 seek 期间不得解除
+                // 冻结，否则 seek 还没落地播放先恢复，广告帧照样上屏。
                 adblockTimelineSeen = timeline;
                 adblockSkipState.clear();
+                if (adblockPendingTargetMs < 0) resetAdblockPending(true);
             }
-            if (timeline.isEmpty()) return;
+            // 计划变空时待落地逻辑仍须运行，否则冻结无人解除（超时也到不了）。
+            if (timeline.isEmpty() && adblockPendingTargetMs < 0) return ADBLOCK_CHECK_INTERVAL_MS;
             long positionMs = player.getCurrentPosition();
-            long targetMs = adblockSkipState.nextTargetMs(timeline, positionMs);
-            if (targetMs <= positionMs) return;
-            adblockSeekTargetMs = targetMs;
-            Log.i(TAG, "adblock skip " + positionMs + " -> " + targetMs + " reason=" + timeline.reason());
-            player.seekTo(targetMs);
+            long nowMs = System.currentTimeMillis();
+
+            // 待落地 seek：落地确认、超时恢复/有限重试，期间加密轮询。
+            // 落地判据只认目标帧就绪的证据，绝不用 positionMs：它报告的
+            // 是 pending seek 目标，seek 未执行就等于目标（真机日志实证）。
+            // 容差下限一律不进广告区间：缓冲须越过目标本身。
+            if (adblockPendingTargetMs >= 0) {
+                if (state == Player.STATE_BUFFERING) adblockPendingSawBuffering = true;
+                long elapsedMs = nowMs - adblockPendingSinceMs;
+                long bufferedMs = player.getBufferedPosition();
+                String landedBy = null;
+                if (adblockPendingFirstFrame && (adblockPendingSeekAck || elapsedMs >= 100)) {
+                    landedBy = "firstFrame";
+                } else if (adblockPendingSawBuffering && state == Player.STATE_READY
+                        && bufferedMs >= adblockPendingTargetMs) {
+                    landedBy = "state+buffered";
+                } else if (adblockPendingSeekAck && state == Player.STATE_READY
+                        && bufferedMs >= adblockPendingTargetMs
+                        && elapsedMs >= ADBLOCK_LAND_GRACE_MS) {
+                    landedBy = "buffered+grace";
+                } else if (adblockPendingSeekAck && state == Player.STATE_READY
+                        && elapsedMs >= ADBLOCK_LAND_GRACE_LONG_MS) {
+                    landedBy = "ready+graceLong";
+                }
+                if (landedBy != null) {
+                    adblockLog("adblock landed by=" + landedBy + " pos=" + positionMs
+                            + " buffered=" + bufferedMs + " target=" + adblockPendingTargetMs
+                            + " cost=" + elapsedMs + "ms frozen=" + adblockFrozen);
+                    adblockSeekTargetMs = -1;
+                    resetAdblockPending(true);
+                    return ADBLOCK_CHECK_INTERVAL_MS;
+                }
+                if (nowMs - adblockPendingSinceMs < ADBLOCK_FREEZE_TIMEOUT_MS) {
+                    return ADBLOCK_NEAR_INTERVAL_MS;
+                }
+                // 超时未落地：先恢复播放；位置仍在广告内且次数未满则重试一次
+                // （SkipState 单次触发防重复，但 seek 丢失/落短时须能再跳，
+                // 否则整段广告播完）。重试时已在广告内，不冻结。
+                adblockLog("adblock seek timeout pos=" + positionMs
+                        + " buffered=" + player.getBufferedPosition()
+                        + " target=" + adblockPendingTargetMs
+                        + " state=" + state + " ack=" + adblockPendingSeekAck
+                        + " sawBuffering=" + adblockPendingSawBuffering
+                        + " firstFrame=" + adblockPendingFirstFrame
+                        + " attempts=" + adblockSkipAttempts);
+                boolean retry = !timeline.isEmpty() && timeline.skipTargetMs(positionMs) > positionMs
+                        && adblockSkipAttempts < ADBLOCK_MAX_SKIP_ATTEMPTS;
+                int attempts = adblockSkipAttempts;
+                resetAdblockPending(true);
+                if (!retry) return ADBLOCK_CHECK_INTERVAL_MS;
+                adblockSkipAttempts = attempts;
+                adblockSkipState.clear();
+            }
+
+            float speed = player.getPlaybackParameters() == null ? 1f : player.getPlaybackParameters().speed;
+            long leadMs = player.getPlayWhenReady()
+                    ? Math.round(ADBLOCK_EARLY_LEAD_MS * Math.max(0.25f, speed)) : 0;
+            long nextStartMs = timeline.nextStartMs(positionMs);
+            long targetMs = adblockSkipState.nextTargetMs(timeline, positionMs, leadMs);
+            if (targetMs > positionMs) {
+                adblockSkipAttempts++;
+                // 冻结帧：仅当还在广告起点之前且正在播放时先暂停，画面停在
+                // 正文尾帧等 seek 落地；已在广告内（手动拖入/起播）不冻结，
+                // 免得把广告帧冻在屏上。落地/超时由上方待落地逻辑恢复。
+                if (player.getPlayWhenReady() && nextStartMs > positionMs) {
+                    player.setPlayWhenReady(false);
+                    adblockFrozen = true;
+                }
+                adblockSeekTargetMs = targetMs;
+                adblockPendingTargetMs = targetMs;
+                adblockPendingFromMs = positionMs;
+                adblockPendingSinceMs = nowMs;
+                adblockPendingSeekAck = false;
+                adblockPendingSawBuffering = state == Player.STATE_BUFFERING;
+                adblockPendingFirstFrame = false;
+                adblockLog("adblock skip " + positionMs + " -> " + targetMs
+                        + " lead=" + leadMs + " frozen=" + adblockFrozen
+                        + " buffered=" + player.getBufferedPosition() + " state=" + state
+                        + " attempt=" + adblockSkipAttempts + " reason=" + timeline.reason());
+                player.seekTo(targetMs);
+                return ADBLOCK_NEAR_INTERVAL_MS;
+            }
+            if (nextStartMs >= 0 && nextStartMs - positionMs <= ADBLOCK_NEAR_WINDOW_MS) {
+                return ADBLOCK_NEAR_INTERVAL_MS;
+            }
+            return ADBLOCK_CHECK_INTERVAL_MS;
         } catch (Throwable e) {
             Log.w(TAG, "adblock check failed, keep original playback", e);
+            // 异常时若正冻结，恢复播放，绝不把用户留在暂停态。
+            try {
+                if (adblockFrozen) resetAdblockPending(true);
+            } catch (Throwable ignored) {
+            }
+            return ADBLOCK_CHECK_INTERVAL_MS;
         }
     }
 
@@ -229,12 +428,19 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
         // 仍能再次跳过；本引擎自己的去广 seek 落点接近目标，不重置，
         // 否则旧位置事件会反复触发同一区间。
         if (reason != Player.DISCONTINUITY_REASON_SEEK) return;
-        if (adblockSeekTargetMs >= 0 && Math.abs(newPosition.positionMs - adblockSeekTargetMs) <= 2000) {
-            adblockSeekTargetMs = -1;
+        if (adblockSeekTargetMs >= 0 && Math.abs(newPosition.positionMs - adblockSeekTargetMs) <= 1000) {
+            // 本引擎去广 seek 的受理回执：报告的是请求目标，seek 尚未执行，
+            // 只记录、不解冻。解冻由 checkAdblock 的帧就绪判据负责。
+            adblockPendingSeekAck = true;
+            adblockLog("adblock seek-ack(discontinuity) pos=" + newPosition.positionMs
+                    + " target=" + adblockSeekTargetMs + " frozen=" + adblockFrozen
+                    + " cost=" + (System.currentTimeMillis() - adblockPendingSinceMs) + "ms");
             return;
         }
         adblockSeekTargetMs = -1;
         adblockSkipState.clear();
+        // 用户手动 seek：恢复冻结前的播放状态，清待落地状态。
+        resetAdblockPending(true);
     }
 
     private void startInternal(long startPositionMs) {
