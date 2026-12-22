@@ -176,6 +176,15 @@ public class Setting {
         Prefers.put("adblock", adblock);
     }
 
+    /** 去广提示（删段成功时每集弹一次）；默认开。 */
+    public static boolean isAdblockToast() {
+        return Prefers.getBoolean("adblock_toast", true);
+    }
+
+    public static void putAdblockToast(boolean toast) {
+        Prefers.put("adblock_toast", toast);
+    }
+
     public static boolean isZhuyin() {
         return Prefers.getBoolean("zhuyin");
     }

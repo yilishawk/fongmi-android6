@@ -4,6 +4,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
 import android.util.Log;
+import android.view.Gravity;
+import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.media3.common.MediaItem;
@@ -13,6 +15,7 @@ import androidx.media3.common.Player;
 import androidx.media3.common.Tracks;
 import androidx.media3.mpvplayer.MpvPlayer;
 
+import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.bean.Sub;
 import com.fongmi.android.tv.player.effect.PlayerEffect;
 import com.fongmi.android.tv.player.engine.PlayerEngine;
@@ -153,6 +156,8 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
     private boolean adblockPendingSawBuffering;
     /** 待落地期间收到首帧渲染回调（目标帧已上屏的最强证据）。 */
     private boolean adblockPendingFirstFrame;
+    /** 已弹过去广提示的播放地址（每集只弹一次；同集重播不重复，切集地址变了再弹）。 */
+    private String adblockToastUrl;
 
     private final Runnable adblockCheck = new Runnable() {
         @Override
@@ -290,6 +295,28 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
     }
 
     /**
+     * 代理删段成功提示：播放就绪（READY）后每集弹一次角落小字，约 2 秒。
+     * 只认本会话的删段记录（seek 跳过兜底不弹），开关关闭不弹；会话或
+     * 地址拿不准就不弹，绝不错弹/重复弹。主线程轮询里调用，Toast 不抢焦点。
+     */
+    private void maybeShowAdblockToast(int state) {
+        if (state != Player.STATE_READY || !Setting.isAdblockToast()) return;
+        String url = spec == null ? null : spec.getUrl();
+        if (TextUtils.isEmpty(url) || url.equals(adblockToastUrl)) return;
+        int blocks = MpvHlsProxy.deletedBlocks(proxySessionId);
+        if (blocks <= 0) return;
+        adblockToastUrl = url;
+        try {
+            Toast toast = Toast.makeText(App.get(), "智能去广：已剔除 " + blocks + " 段插播", Toast.LENGTH_SHORT);
+            toast.setGravity(Gravity.TOP | Gravity.END, 48, 48);
+            toast.show();
+            adblockLog("adblock toast blocks=" + blocks);
+        } catch (Throwable e) {
+            Log.w(TAG, "adblock toast failed", e);
+        }
+    }
+
+    /**
      * 位置命中广告区间（或播放中临近区间起点）则精确 seek 到区间末尾。
      * 起播位置/用户拖动落入广告也由这里兜住（计划就绪后首次检查即跳）。
      * 开关关闭时不跳——播放中关掉开关，后续区间恢复正常播放。暂停时不
@@ -312,6 +339,7 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
                 if (adblockFrozen) resetAdblockPending(false);
                 return ADBLOCK_CHECK_INTERVAL_MS;
             }
+            maybeShowAdblockToast(state);
             HlsAdTimeline timeline = MpvHlsProxy.adTimeline(proxySessionId);
             if (timeline != adblockTimelineSeen) {
                 // 计划变化（如切码率后变体计划不同、seek 时清单重取生成新
