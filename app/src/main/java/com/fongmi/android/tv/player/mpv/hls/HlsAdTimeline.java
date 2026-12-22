@@ -399,8 +399,10 @@ public final class HlsAdTimeline {
             long runUs = 0;
             long deletedUs = 0;
             int deleted = 0;
+            int deletedBlocks = 0;
             for (int i = 0; i < playlist.segments.size(); i++) {
                 if (ads[i]) {
+                    if (runUs == 0) deletedBlocks++;
                     runUs += playlist.segments.get(i).durationUs;
                     deletedUs += playlist.segments.get(i).durationUs;
                     deleted++;
@@ -410,7 +412,7 @@ public final class HlsAdTimeline {
                 }
             }
             if (deleted == 0) return DeleteResult.bail("no-candidate");
-            return new DeleteResult(renderDeleted(playlist, ads), null, deleted, deletedUs / 1000, method);
+            return new DeleteResult(renderDeleted(playlist, ads), null, deleted, deletedBlocks, deletedUs / 1000, method);
         } catch (Throwable e) {
             return DeleteResult.bail("error");
         }
@@ -469,19 +471,22 @@ public final class HlsAdTimeline {
         public final String text;
         public final String bailReason;
         public final int deletedSegments;
+        /** 连续广告块数（插播段数），提示文案用；与分片数不同。 */
+        public final int deletedBlocks;
         public final long deletedMs;
         public final String method;
 
-        private DeleteResult(String text, String bailReason, int deletedSegments, long deletedMs, String method) {
+        private DeleteResult(String text, String bailReason, int deletedSegments, int deletedBlocks, long deletedMs, String method) {
             this.text = text;
             this.bailReason = bailReason;
             this.deletedSegments = deletedSegments;
+            this.deletedBlocks = deletedBlocks;
             this.deletedMs = deletedMs;
             this.method = method;
         }
 
         static DeleteResult bail(String reason) {
-            return new DeleteResult(null, reason, 0, 0, null);
+            return new DeleteResult(null, reason, 0, 0, 0, null);
         }
 
         public boolean deleted() {
