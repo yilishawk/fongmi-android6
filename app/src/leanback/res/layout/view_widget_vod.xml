@@ -149,7 +149,10 @@
         android:id="@+id/osd"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:padding="16dp"
+        android:paddingStart="16dp"
+        android:paddingEnd="16dp"
+        android:paddingTop="3dp"
+        android:paddingBottom="3dp"
         android:visibility="gone">
 
         <com.google.android.material.textview.MaterialTextView
@@ -163,9 +166,10 @@
             android:shadowDx="1"
             android:shadowDy="1"
             android:shadowRadius="2"
+            android:includeFontPadding="false"
             android:singleLine="true"
             android:textColor="@color/white"
-            android:textSize="20sp" />
+            android:textSize="13sp" />
 
 
         <com.google.android.material.textview.MaterialTextView
@@ -179,10 +183,11 @@
             android:shadowDx="1"
             android:shadowDy="1"
             android:shadowRadius="2"
+            android:includeFontPadding="false"
             android:singleLine="true"
             android:textColor="@color/white"
-            android:textSize="16sp"
-            android:layout_marginTop="28dp" />
+            android:textSize="13sp"
+            android:layout_marginTop="22dp" />
 
 
         <com.google.android.material.textview.MaterialTextView
@@ -196,9 +201,10 @@
             android:shadowDx="1"
             android:shadowDy="1"
             android:shadowRadius="2"
+            android:includeFontPadding="false"
             android:singleLine="true"
             android:textColor="@color/white"
-            android:textSize="20sp" />
+            android:textSize="13sp" />
 
 
         <com.google.android.material.textview.MaterialTextView
@@ -212,9 +218,10 @@
             android:shadowDx="1"
             android:shadowDy="1"
             android:shadowRadius="2"
+            android:includeFontPadding="false"
             android:singleLine="true"
             android:textColor="@color/white"
-            android:textSize="16sp" />
+            android:textSize="13sp" />
 
 
         <com.google.android.material.textview.MaterialTextView
@@ -228,9 +235,10 @@
             android:shadowDx="1"
             android:shadowDy="1"
             android:shadowRadius="2"
+            android:includeFontPadding="false"
             android:singleLine="true"
             android:textColor="@color/white"
-            android:textSize="16sp" />
+            android:textSize="13sp" />
 
     </FrameLayout>
 
