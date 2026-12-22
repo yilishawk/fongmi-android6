@@ -1,12 +1,9 @@
 package com.fongmi.android.tv.player.mpv;
 
-import android.graphics.Color;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
 import android.util.Log;
-import android.view.View;
-import android.view.ViewGroup;
 
 import androidx.annotation.NonNull;
 import androidx.media3.common.MediaItem;
@@ -15,7 +12,6 @@ import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.Tracks;
 import androidx.media3.mpvplayer.MpvPlayer;
-import androidx.media3.ui.PlayerView;
 
 import com.fongmi.android.tv.bean.Sub;
 import com.fongmi.android.tv.player.effect.PlayerEffect;
@@ -28,7 +24,6 @@ import com.fongmi.android.tv.setting.Setting;
 import com.github.catvod.crawler.SpiderDebug;
 import com.github.catvod.utils.Path;
 
-import java.lang.ref.WeakReference;
 import java.util.Locale;
 
 // 2026-09-28 —— 副字幕（secondary subtitle）在本分支的 MPV 引擎上不再支持。
@@ -118,15 +113,6 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
     // 已就绪的信号（见 checkAdblock 待落地段）：首帧回调、BUFFERING->
     // READY 且缓冲越过目标、或 seek 已确认且缓冲越过目标后留足解码
     // 重启宽限。discontinuity 只作 seek 已受理的记录，不解冻。
-    //
-    // 冻结仍挡不住已入队帧：2026-12-22 -4 包真机日志实证，触发/暂停/
-    // seek/首帧/解冻时序全对（landed by=state+buffered cost~390ms），
-    // 用户仍看到广告闪一帧。触发时距广告起点约 400ms，解码/surface
-    // 队列里已排入广告首帧，pause 挡不住已入队帧上屏，restart 首帧
-    // 才覆盖。加大提前量猜队列深度不可靠，确定性修法是遮盖：skip
-    // 发出时同步在播放器上方盖不透明黑层（触发点距边界约 400ms，
-    // 遮盖下一帧即上屏，早于广告帧呈现时刻），landed 解冻时撤下。
-    // 代价是跳过期间约 0.4 秒黑画面，换广告帧绝不上屏。
     private static final long ADBLOCK_CHECK_INTERVAL_MS = 250;
     private static final long ADBLOCK_NEAR_INTERVAL_MS = 20;
     private static final long ADBLOCK_NEAR_WINDOW_MS = 2_000;
@@ -167,13 +153,6 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
     private boolean adblockPendingSawBuffering;
     /** 待落地期间收到首帧渲染回调（目标帧已上屏的最强证据）。 */
     private boolean adblockPendingFirstFrame;
-    /** 播放器宿主 View（弱引用，Activity 销毁后自动失效）。 */
-    private WeakReference<PlayerView> adblockPlayerView;
-    /** 去广遮盖层：skip 期间盖住已入队广告帧，落地/超时/手动操作撤下。 */
-    private View adblockCover;
-    private boolean adblockCoverShown;
-    /** 超时重试跨段保持遮盖，避免撤下再盖的间隙露帧。 */
-    private boolean adblockCoverPinned;
 
     private final Runnable adblockCheck = new Runnable() {
         @Override
@@ -206,58 +185,6 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
     }
 
     @Override
-    public void bindPlayerView(PlayerView playerView) {
-        // PlaybackActivity.syncPlayerView 在 leanback/mobile 两端都会调
-        // 到这里（经 PlayerManager 转发），是引擎拿到播放器宿主的唯一
-        // 入口。遮盖插在 PlayerView 之上、同级 widget/control 之下，
-        // 只盖视频画面不盖控制层。EXO 引擎不走本类，不受影响。
-        removeAdblockCover();
-        adblockPlayerView = playerView == null ? null : new WeakReference<>(playerView);
-        if (playerView == null) return;
-        ViewGroup parent = playerView.getParent() instanceof ViewGroup
-                ? (ViewGroup) playerView.getParent() : null;
-        if (parent == null) return;
-        View cover = new View(playerView.getContext());
-        cover.setBackgroundColor(Color.BLACK);
-        cover.setVisibility(View.GONE);
-        cover.setFocusable(false);
-        cover.setClickable(false);
-        int index = parent.indexOfChild(playerView);
-        parent.addView(cover, index + 1,
-                new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT));
-        adblockCover = cover;
-        // 绑定时正待落地（如切全屏重绑）：遮盖立即恢复显示。
-        if (adblockPendingTargetMs >= 0) showAdblockCover("bind");
-    }
-
-    private void removeAdblockCover() {
-        if (adblockCover != null && adblockCover.getParent() instanceof ViewGroup) {
-            ((ViewGroup) adblockCover.getParent()).removeView(adblockCover);
-        }
-        adblockCover = null;
-        adblockCoverShown = false;
-        adblockCoverPinned = false;
-    }
-
-    private void showAdblockCover(String reason) {
-        if (adblockCover == null || adblockCoverShown) return;
-        adblockCoverShown = true;
-        adblockCover.setVisibility(View.VISIBLE);
-        adblockCover.invalidate();
-        adblockLog("adblock cover show reason=" + reason
-                + " cost=" + Math.max(0, System.currentTimeMillis() - adblockPendingSinceMs) + "ms");
-    }
-
-    private void hideAdblockCover(String reason) {
-        if (!adblockCoverShown || adblockCoverPinned) return;
-        adblockCoverShown = false;
-        if (adblockCover != null) adblockCover.setVisibility(View.GONE);
-        adblockLog("adblock cover hide reason=" + reason
-                + " cost=" + Math.max(0, System.currentTimeMillis() - adblockPendingSinceMs) + "ms");
-    }
-
-    @Override
     public int getAudioChannelCount() {
         return player.getAudioChannelCount();
     }
@@ -270,8 +197,6 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
     @Override
     public void release() {
         stopAdblockCheck();
-        removeAdblockCover();
-        adblockPlayerView = null;
         detachHlsProxy();
         player.removeListener(this);
         player.setAudioOutputListener(null);
@@ -333,10 +258,6 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
     /** 清除待落地 seek 状态；resume=true 且正冻结时恢复播放。 */
     private void resetAdblockPending(boolean resume) {
         if (resume && adblockFrozen) player.setPlayWhenReady(true);
-        // 所有结束待落地的路径（落地/超时/手动 seek/关去广/切源/停止/
-        // 异常）都经这里，遮盖在此统一撤下，绝不残留挡画面。超时重试
-        // 时 adblockCoverPinned 为 true，跨段保持到下一次 skip。
-        hideAdblockCover(resume ? "reset-resume" : "reset");
         adblockFrozen = false;
         adblockPendingTargetMs = -1;
         adblockSkipAttempts = 0;
@@ -451,7 +372,6 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
                 boolean retry = !timeline.isEmpty() && timeline.skipTargetMs(positionMs) > positionMs
                         && adblockSkipAttempts < ADBLOCK_MAX_SKIP_ATTEMPTS;
                 int attempts = adblockSkipAttempts;
-                if (retry) adblockCoverPinned = true;
                 resetAdblockPending(true);
                 if (!retry) return ADBLOCK_CHECK_INTERVAL_MS;
                 adblockSkipAttempts = attempts;
@@ -465,12 +385,6 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
             long targetMs = adblockSkipState.nextTargetMs(timeline, positionMs, leadMs);
             if (targetMs > positionMs) {
                 adblockSkipAttempts++;
-                // 遮盖先于 pause/seek 显示：已入队广告帧的呈现时刻在边界
-                // （约 400ms 后），遮盖下一帧上屏即可确定性盖住。已在广告
-                // 内触发时同样遮盖，剩余广告帧不再露。
-                adblockPendingSinceMs = nowMs;
-                adblockCoverPinned = false;
-                showAdblockCover("skip");
                 // 冻结帧：仅当还在广告起点之前且正在播放时先暂停，画面停在
                 // 正文尾帧等 seek 落地；已在广告内（手动拖入/起播）不冻结，
                 // 免得把广告帧冻在屏上。落地/超时由上方待落地逻辑恢复。
@@ -491,11 +405,6 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
                         + " attempt=" + adblockSkipAttempts + " reason=" + timeline.reason());
                 player.seekTo(targetMs);
                 return ADBLOCK_NEAR_INTERVAL_MS;
-            }
-            // 超时重试却未再触发 skip（位置已出广告）：解除跨段保持并撤盖。
-            if (adblockCoverPinned) {
-                adblockCoverPinned = false;
-                hideAdblockCover("retry-missed");
             }
             if (nextStartMs >= 0 && nextStartMs - positionMs <= ADBLOCK_NEAR_WINDOW_MS) {
                 return ADBLOCK_NEAR_INTERVAL_MS;
