@@ -141,7 +141,9 @@ android {
         //    合并首页页签 / 爬虫列表提速 / 去启动蜜蜂图；真机验证至 prerelease -14）
         // → 587（2026-12-22，fix/mpv-adblock-noflash 合回 main：MPV 去广提前 seek +
         //    冻结尾帧 + 帧上屏判据解冻，黑遮盖已 revert；个别源仍可能闪一帧广告）：
-        versionCode 587
+        // → 588（2026-12-22，experiment/mpv-proxy-delete 代理删段去广 + 去广提示 +
+        //    fix/app-icon FM 图标合回 main）：
+        versionCode 588
         versionName "5.6.3"
         externalNativeBuild {
             cmake {
