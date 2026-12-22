@@ -4,6 +4,8 @@ import android.text.TextUtils;
 import android.util.Base64;
 import android.util.Log;
 
+import com.fongmi.android.tv.setting.Setting;
+import com.github.catvod.crawler.SpiderDebug;
 import com.github.catvod.net.OkHttp;
 
 import java.io.ByteArrayInputStream;
@@ -49,9 +51,11 @@ import okhttp3.ResponseBody;
  * 本类只做最小可用：<b>不支持对带 Range 的请求剥壳</b> —— 那类请求一律原样透传
  * （剥壳会打乱字节偏移，强行做会把正确性搞坏）。</p>
  *
- * <p>智能去广：重写 media playlist 时顺带用 {@link HlsAdTimeline#detect} 识别广告区间
- * 并记在会话里，引擎经 {@link #adTimeline(String)} 取计划后 seek 跳过。
- * 清单本身<b>不删片、不改时间轴</b>，理由见 {@link HlsAdTimeline} 类注释。</p>
+ * <p>智能去广（实验分支）：借鉴 EXO，转发 media playlist 前用
+ * {@link HlsAdTimeline#deleteAds} 直接删掉广告分片，mpv 拿到的清单无广告段；
+ * 删段放弃条件严格（加密/byterange/MAP/PDT/cue/多变体/独立 rendition 等），
+ * 放弃时退回原清单 + {@link HlsAdTimeline#detect} 区间计划由引擎 seek 跳过。
+ * 删段成功时会话计划置空，seek 跳过不再触发。开关关闭时原样转发。</p>
  *
  * <p>上游抓取与 EXO 共用同一套 OkHttp（{@code OkHttp.player()}）：入口 m3u8 跨域
  * 302 到最终域名、分片只在最终域名上存在这类源，EXO 能播而 MPV 播放失败，
@@ -370,8 +374,8 @@ public final class MpvHlsProxy extends NanoHTTPD {
 
     private Response playlistResponse(Session session, String target, String playlistUrl,
                                       String text, String id, boolean entry, boolean head) {
-        analyzeAdblock(session, target, playlistUrl, text, entry);
-        String rewritten = rewritePlaylist(playlistUrl, text, id);
+        String effective = analyzeAdblock(session, target, playlistUrl, text, entry);
+        String rewritten = rewritePlaylist(playlistUrl, effective, id);
         byte[] bytes = rewritten.getBytes(StandardCharsets.UTF_8);
         Log.i(TAG, "playlist rewritten bytes=" + text.length() + " -> " + bytes.length
                 + " url=" + redact(playlistUrl));
@@ -387,9 +391,9 @@ public final class MpvHlsProxy extends NanoHTTPD {
      * 而地址又不在变体表里的 media playlist 来源不明，同样不采信。
      * 任何异常静默放弃计划，不影响清单重写与播放。
      */
-    private void analyzeAdblock(Session session, String target, String playlistUrl, String text, boolean entry) {
+    private String analyzeAdblock(Session session, String target, String playlistUrl, String text, boolean entry) {
         try {
-            if (!looksLikePlaylist(text)) return;
+            if (!looksLikePlaylist(text)) return text;
             synchronized (session) {
                 if (text.contains("#EXT-X-STREAM-INF:")) {
                     session.masterSeen = true;
@@ -407,27 +411,58 @@ public final class MpvHlsProxy extends NanoHTTPD {
                             variantNext = false;
                         }
                     }
-                    return;
+                    return text;
                 }
                 // 身份按「请求地址或重定向后最终地址」任一命中算：主清单登记的是
                 // 请求地址，变体清单本身再 302 时最终地址对不上，只认最终地址会
                 // 把计划误丢（只影响去广，不影响播放，但没必要丢）。
-                if (session.renditionUrls.contains(target) || session.renditionUrls.contains(playlistUrl)) return;
+                if (session.renditionUrls.contains(target) || session.renditionUrls.contains(playlistUrl)) return text;
                 boolean declaredVariant = session.declaredVariants.contains(target)
                         || session.declaredVariants.contains(playlistUrl);
-                if (!declaredVariant && !entry && session.masterSeen) return;
+                if (!declaredVariant && !entry && session.masterSeen) return text;
+                if (!Setting.isAdblock()) {
+                    // 开关关闭：原样转发、不删段，计划置空不跳过。
+                    if (declaredVariant) session.variantTimelines.put(target, HlsAdTimeline.NONE);
+                    else session.directTimeline = HlsAdTimeline.NONE;
+                    return text;
+                }
+                // 删段放弃：独立 rendition 存在（音轨/字幕不会同步删段，时长对不上）
+                // 或主清单多变体（切点一致性在转发单个变体时无从证明）。
+                String deleteBail = null;
+                if (!session.renditionUrls.isEmpty()) deleteBail = "renditions";
+                else if (session.declaredVariants.size() > 1) deleteBail = "multi-variant";
+                if (deleteBail == null) {
+                    HlsAdTimeline.DeleteResult result = HlsAdTimeline.deleteAds(text, playlistUrl);
+                    if (result.deleted()) {
+                        if (declaredVariant) session.variantTimelines.put(target, HlsAdTimeline.NONE);
+                        else session.directTimeline = HlsAdTimeline.NONE;
+                        adblockLog("adblock delete segments=" + result.deletedSegments
+                                + " deletedMs=" + result.deletedMs + " method=" + result.method
+                                + " url=" + redact(playlistUrl));
+                        return result.text;
+                    }
+                    deleteBail = result.bailReason;
+                }
                 HlsAdTimeline timeline = HlsAdTimeline.detect(text, playlistUrl);
                 if (declaredVariant) session.variantTimelines.put(target, timeline);
                 else session.directTimeline = timeline;
                 if (!timeline.isEmpty()) {
-                    Log.i(TAG, "adblock planned ranges=" + timeline.rangeCount()
-                            + " cuts=" + timeline.describe() + " reason=" + timeline.reason()
-                            + " url=" + redact(playlistUrl));
+                    adblockLog("adblock delete bail=" + deleteBail + " fallback=seek-skip ranges="
+                            + timeline.rangeCount() + " cuts=" + timeline.describe()
+                            + " reason=" + timeline.reason() + " url=" + redact(playlistUrl));
                 }
+                return text;
             }
         } catch (Throwable e) {
             Log.w(TAG, "adblock analyze failed, keep original playback", e);
+            return text;
         }
+    }
+
+    /** 去广决策日志：Logcat + SpiderDebug（真机 debug 日志可核对删段/放弃原因）。 */
+    private static void adblockLog(String message) {
+        Log.i(TAG, message);
+        if (SpiderDebug.isEnabled()) SpiderDebug.log(TAG, message);
     }
 
     /** 取标签里的 {@code URI="..."} 属性值；没有返回 null。 */
