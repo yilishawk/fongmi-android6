@@ -138,8 +138,10 @@ android {
         //      但 4 APK 打包本身吃内存，降回去没有收益、只有风险）。
         //    回退 = `git revert` 585 的提交（依赖 / proguard keep / player/vlc 包一并还原）。
         // → 586（2026-12-21，fix/mpv-adblock 合回 main：MPV 智能去广 / 重定向 HLS 修复 /
-        //    合并首页页签 / 爬虫列表提速 / 去启动蜜蜂图；真机验证至 prerelease -14）：
-        versionCode 586
+        //    合并首页页签 / 爬虫列表提速 / 去启动蜜蜂图；真机验证至 prerelease -14）
+        // → 587（2026-12-22，fix/mpv-adblock-noflash 合回 main：MPV 去广提前 seek +
+        //    冻结尾帧 + 帧上屏判据解冻，黑遮盖已 revert；个别源仍可能闪一帧广告）：
+        versionCode 587
         versionName "5.6.3"
         externalNativeBuild {
             cmake {
