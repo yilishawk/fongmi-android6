@@ -136,6 +136,20 @@ public final class MpvHlsProxy extends NanoHTTPD {
         }
     }
 
+    /**
+     * 本会话已删掉的插播块数；0 = 没删段（seek 跳过兜底/开关关闭/无广告）。
+     * 引擎据此在播放就绪时提示一次；会话与播放实例一一对应，拿不到就返回 0 不弹。
+     */
+    public static int deletedBlocks(String sessionId) {
+        MpvHlsProxy server = instance;
+        if (server == null || sessionId == null) return 0;
+        Session session = server.sessions.get(sessionId);
+        if (session == null) return 0;
+        synchronized (session) {
+            return session.deletedBlocks;
+        }
+    }
+
     /** 从代理 URL 里取回 session id（给调用方做释放用）。 */
     public static String sessionIdOf(String proxyUrl) {
         if (proxyUrl == null) return null;
@@ -434,6 +448,8 @@ public final class MpvHlsProxy extends NanoHTTPD {
                 if (deleteBail == null) {
                     HlsAdTimeline.DeleteResult result = HlsAdTimeline.deleteAds(text, playlistUrl);
                     if (result.deleted()) {
+                        // 记录删段块数供引擎提示；清单重取结果一致，取最大值防抖动。
+                        session.deletedBlocks = Math.max(session.deletedBlocks, result.deletedBlocks);
                         if (declaredVariant) session.variantTimelines.put(target, HlsAdTimeline.NONE);
                         else session.directTimeline = HlsAdTimeline.NONE;
                         adblockLog("adblock delete segments=" + result.deletedSegments
@@ -692,6 +708,8 @@ public final class MpvHlsProxy extends NanoHTTPD {
         final Map<String, HlsAdTimeline> variantTimelines = new HashMap<>();
         HlsAdTimeline directTimeline;
         boolean masterSeen;
+        /** 已删插播块数（访问须 synchronized(this)）。 */
+        int deletedBlocks;
 
         Session(String url, Map<String, String> headers) {
             this.url = url;
