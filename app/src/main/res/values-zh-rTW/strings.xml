@@ -308,6 +308,12 @@
     <string name="player_aac_track">AAC優先</string>
     <string name="player_adblock">智慧去廣</string>
     <string name="player_adblock_toast">去廣提示</string>
+    <string name="player_osd">螢幕顯示設定</string>
+    <string name="osd_title">標題</string>
+    <string name="osd_size">解析度</string>
+    <string name="osd_clock">時間</string>
+    <string name="osd_progress">進度</string>
+    <string name="osd_speed">網速</string>
     <string name="player_tunnel">隧道模式</string>
     <string name="player_buffer">緩衝時間</string>
     <string name="player_decode_setting">解碼設定</string>

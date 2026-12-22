@@ -143,7 +143,8 @@ android {
         //    冻结尾帧 + 帧上屏判据解冻，黑遮盖已 revert；个别源仍可能闪一帧广告）：
         // → 588（2026-12-22，experiment/mpv-proxy-delete 代理删段去广 + 去广提示 +
         //    fix/app-icon FM 图标合回 main）：
-        versionCode 588
+        // → 589（2026-12-22，feat/osd-settings 屏显设置 + 手机版全屏按钮合回 main）：
+        versionCode 589
         versionName "5.6.3"
         externalNativeBuild {
             cmake {

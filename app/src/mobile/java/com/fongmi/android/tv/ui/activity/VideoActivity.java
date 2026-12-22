@@ -317,7 +317,7 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
         mFrameParams = mBinding.video.getLayoutParams();
         mBinding.progressLayout.showProgress();
         mBinding.swipeLayout.setEnabled(false);
-        mClock = Clock.create();
+        mClock = Clock.create(mBinding.widget.osdClock);
         mR1 = this::hideControl;
         mR2 = this::setTraffic;
         mR3 = this::setOrient;
@@ -353,6 +353,7 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
         mBinding.control.setting.setOnClickListener(view -> onSetting());
         mBinding.control.title.setOnLongClickListener(view -> onChange());
         mBinding.control.right.lock.setOnClickListener(view -> onLock());
+        mBinding.control.fullscreen.setOnClickListener(view -> onFullscreen());
         mBinding.control.right.rotate.setOnClickListener(view -> onRotate());
         mBinding.control.danmaku.setOnClickListener(view -> onDanmakuShow());
         mBinding.control.action.text.setOnClickListener(this::onTrack);
@@ -716,6 +717,7 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
     public void renderPlaybackMetadata(MediaMetadata metadata) {
         if (service() != null && isOwner()) player().setMetadata(metadata);
         mBinding.control.title.setText(metadata.displayTitle);
+        mBinding.widget.osdTitle.setText(metadata.displayTitle);
         mBinding.control.title.setSelected(true);
     }
 
@@ -1188,13 +1190,44 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
         mBinding.control.back.setVisibility(isLock() ? View.GONE : View.VISIBLE);
         mBinding.control.top.setVisibility(isLock() ? View.GONE : View.VISIBLE);
         mBinding.control.getRoot().setVisibility(View.VISIBLE);
+        setFullscreenIcon();
+        updateOsd();
         setR1Callback();
     }
 
     private void hideControl() {
         mBinding.control.getRoot().setVisibility(View.GONE);
         App.removeCallbacks(mR1);
+        updateOsd();
     }
+
+    private void onFullscreen() {
+        if (isFullscreen()) exitFullscreen();
+        else enterFullscreen();
+        setFullscreenIcon();
+    }
+
+    private void setFullscreenIcon() {
+        mBinding.control.fullscreen.setImageResource(isFullscreen() ? R.drawable.ic_control_fullscreen_exit : R.drawable.ic_control_fullscreen);
+    }
+    // 常驻屏显：控制层（或暂停信息层）显示时隐藏，避免同类信息双份；其余时间按屏显设置开关显示。
+    private void updateOsd() {
+        boolean show = !isVisible(mBinding.control.getRoot());
+        mBinding.widget.osdTitle.setVisibility(PlayerSetting.isOsdTitle() ? View.VISIBLE : View.GONE);
+        mBinding.widget.osdSize.setVisibility(PlayerSetting.isOsdSize() ? View.VISIBLE : View.GONE);
+        mBinding.widget.osdClock.setVisibility(PlayerSetting.isOsdClock() ? View.VISIBLE : View.GONE);
+        mBinding.widget.osdProgress.setVisibility(PlayerSetting.isOsdProgress() ? View.VISIBLE : View.GONE);
+        mBinding.widget.osdSpeed.setVisibility(PlayerSetting.isOsdSpeed() ? View.VISIBLE : View.GONE);
+        boolean any = PlayerSetting.isOsdTitle() || PlayerSetting.isOsdSize() || PlayerSetting.isOsdClock() || PlayerSetting.isOsdProgress() || PlayerSetting.isOsdSpeed();
+        mBinding.widget.osd.setVisibility(show && any ? View.VISIBLE : View.GONE);
+    }
+
+    private void refreshOsd() {
+        if (PlayerSetting.isOsdProgress()) mBinding.widget.osdProgress.setText(player().getPositionTime(0) + " / " + player().getDurationTime());
+        if (PlayerSetting.isOsdSpeed()) Traffic.setSpeed(mBinding.widget.osdSpeed);
+        updateOsd();
+    }
+
 
     private void dismissDialogs() {
         for (Fragment fragment : getSupportFragmentManager().getFragments()) if (fragment instanceof DialogFragment dialog) dialog.dismiss();
@@ -1381,6 +1414,7 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
 
     @Override
     protected void onSizeChanged(VideoSize size) {
+        mBinding.widget.osdSize.setText(player().getSizeText());
         changeHeight();
         checkOrientation();
     }
@@ -1391,6 +1425,7 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
         long position = player().getPosition();
         long duration = player().getDuration();
         if (position < 0 || duration <= 0) return;
+        refreshOsd();
         mVod.onTimeChanged(time, position, duration);
     }
 
