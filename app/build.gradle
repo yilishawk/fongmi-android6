@@ -144,7 +144,9 @@ android {
         // → 588（2026-12-22，experiment/mpv-proxy-delete 代理删段去广 + 去广提示 +
         //    fix/app-icon FM 图标合回 main）：
         // → 589（2026-12-22，feat/osd-settings 屏显设置 + 手机版全屏按钮合回 main）：
-        versionCode 589
+        // → 590（2026-12-23，fix/adblock-detect-v2 广告检测 v2 + fix/version-display
+        //    版本辨认合回 main；真机验证电视+手机正常）：
+        versionCode 590
         versionName "5.6.3"
         externalNativeBuild {
             cmake {
