@@ -124,13 +124,17 @@ public class Updater implements Download.Callback, UpdateListener {
 
     public Updater force() {
         manual = true;
-        Notify.show(R.string.update_check);
+        // 点击「版本」必须立刻有可见反馈，并带上当前包的辨认信息（versionName 固定，
+        // 真正区分包的是 versionCode）。
+        Notify.show(ResUtil.getString(R.string.update_check_detail, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE));
         Setting.putUpdate(true);
         return this;
     }
 
     public void start(FragmentActivity activity) {
-        if (!Setting.getUpdate()) return;
+        // 手动检查不受「自动检查更新」偏好拦截（force() 虽已置 true，这里再兜底，
+        // 避免偏好被关时点击版本毫无反应）。
+        if (!manual && !Setting.getUpdate()) return;
         Task.execute(() -> doInBackground(activity));
     }
 
@@ -145,10 +149,12 @@ public class Updater implements Download.Callback, UpdateListener {
             // 注意：**不要**在这里动 Setting.putUpdate —— 那是持久化的「自动检查更新」偏好
             // （只有 UpdateDialog 的 onCancel 才置 false），在此置 false 会把用户的自动检查一并关掉。
             if (code <= BuildConfig.VERSION_CODE) {
-                App.post(() -> Notify.show(R.string.update_latest));
+                // 只有手动检查才提示「已是最新」（自动检查每次启动都弹是打扰），
+                // 且带当前版本号，用户能确认自己装的是哪个包。
+                if (manual) App.post(() -> Notify.show(ResUtil.getString(R.string.update_latest_detail, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)));
                 return;
             }
-            App.post(() -> show(activity, name, desc));
+            App.post(() -> show(activity, name, code, desc));
         } catch (Exception e) {
             e.printStackTrace();
             // 2026-10-02：原来是纯静默（只有 printStackTrace）⇒ 用户分不清「已是最新」和「请求失败」。
@@ -159,10 +165,14 @@ public class Updater implements Download.Callback, UpdateListener {
         }
     }
 
-    private void show(FragmentActivity activity, String version, String desc) {
+    private void show(FragmentActivity activity, String version, int code, String desc) {
+        if (activity == null || activity.isFinishing()) return;
         dismiss();
         this.activity = activity;
-        dialog = UpdateDialog.create().title(ResUtil.getString(R.string.update_version, version)).desc(desc).listener(this).show(activity);
+        // 标题带新版 versionCode 与当前版本：versionName 长期固定（如 5.6.3），
+        // 只显示它分不清是哪个包。
+        String title = ResUtil.getString(R.string.update_version_detail, version, code, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE);
+        dialog = UpdateDialog.create().title(title).desc(desc).listener(this).show(activity);
     }
 
     @Override
