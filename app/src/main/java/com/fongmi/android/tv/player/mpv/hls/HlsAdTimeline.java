@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -30,7 +31,8 @@ import java.util.Set;
  * <p>判定与 EXO 的 HlsAdsParser 同思路：只处理带 {@code EXT-X-ENDLIST}
  * 的点播清单；先按分片路径/文件名前缀的主群组识别（正文分片同目录同前缀，
  * 插入广告通常来自另一路径），找不到再按 {@code EXT-X-DISCONTINUITY}
- * 不连续块识别（正文块分片数取众数，非众数的小块视为广告，最后一块保留）。</p>
+ * 不连续块识别（广告型短块独立证据 + 正文块分片数众数小块，最后一块保留，
+ * 见 {@code findAdsByDiscontinuity}）。</p>
  *
  * <p>⚠ 安全护栏：判定是启发式的，真实清单上发生过误识别——不连续块分片数
  * 平票时把数百秒的正文块标成广告。因此单个候选块超过
@@ -47,6 +49,18 @@ public final class HlsAdTimeline {
     private static final int MAX_SEGMENTS = 100_000;
     /** 单个候选广告块的自动跳过上限（微秒）。见类注释：防误识别跳正文。 */
     private static final long MAX_AUTO_SKIP_BLOCK_US = 120_000_000L;
+    /** 广告型块（独立证据）的总时长上限（微秒）。 */
+    private static final long AD_LIKE_BLOCK_MAX_US = 60_000_000L;
+    /** 广告型块的分片数上限。 */
+    private static final int AD_LIKE_BLOCK_MAX_SEGMENTS = 5;
+    /**
+     * 仅靠「分片数明显小于众数」这一弱证据命中的候选块时长上限（微秒）。
+     * 众数频次低时众数可能只是平票撑出的大块（正文被 discontinuity 切碎
+     * 的清单上出现过 13 段/50.5 秒正文块被误标），取 45 秒排除这类正文块；
+     * 已观测的真广告块为 16–29 秒，不受影响。代价：45–60 秒、平均段时长
+     * 又不异常的真广告在众数不稳定时漏检（正常播放，不误删）。
+     */
+    private static final long WEAK_CANDIDATE_MAX_US = 45_000_000L;
 
     private final List<Range> ranges;
     private final long durationUs;
@@ -159,10 +173,22 @@ public final class HlsAdTimeline {
 
     /**
      * 按 {@code EXT-X-DISCONTINUITY} 分块：最后一块沿用 EXO 判定器的保留
-     * 策略不参与；其余块以分片数的众数为正文块大小（平票取较大者，与
-     * EXO 一致，误标的长正文块由 120 秒护栏兜底保留），明显小于众数的
-     * 块视为广告。候选块还须满足：分片数不超过众数一半，或众数出现
-     * 至少两次且候选块更小——避免把时长略有差异的正文块误判。
+     * 策略不参与。两条独立证据，任一命中即为候选：
+     *
+     * <p>1. <b>广告型块</b>：总时长 ≤60 秒、分片数 ≤5、且平均段时长
+     * ≥1.8×全表段时长中位数。插入广告常见构造是少数长分片拼成的短块，
+     * 正文段时长则相对均匀；中位数自适应使正文段普遍较长的源不被误伤。
+     * 这条不依赖众数——正文块大小全不重复时，两个同为 3 段的广告块会
+     * 反而成为唯一重复的「众数」，纯众数判定整体失效（真实清单已出现）。</p>
+     *
+     * <p>2. <b>众数小块</b>（原有判定）：其余块以分片数的众数为正文块
+     * 大小（平票取较大者，与 EXO 一致），明显小于众数的块视为广告；
+     * 候选还须分片数不超过众数一半，或众数出现至少两次且候选更小。
+     * 这是弱证据，另加时长上限：众数频次 ≥3 说明正文切分节奏稳定，
+     * 上限放宽到 120 秒护栏；频次 &lt;3 时众数可能只是平票撑出的大块，
+     * 上限收紧到 {@link #WEAK_CANDIDATE_MAX_US}，防误标正文块。</p>
+     *
+     * <p>众数自检：广告型块不参与众数统计，不作正文参照。</p>
      */
     private static boolean[] findAdsByDiscontinuity(Playlist playlist) {
         List<int[]> blocks = new ArrayList<>(); // [startIndex, segmentCount]
@@ -176,9 +202,23 @@ public final class HlsAdTimeline {
         blocks.add(new int[]{start, playlist.segments.size() - start});
         if (blocks.size() < 2) return null;
 
-        // 众数只在非最后一块里取。
+        long medianUs = medianSegmentUs(playlist);
+        long[] blockUs = new long[blocks.size()];
+        boolean[] adLike = new boolean[blocks.size()];
+        for (int i = 0; i < blocks.size() - 1; i++) {
+            int[] block = blocks.get(i);
+            long sumUs = 0;
+            for (int j = block[0]; j < block[0] + block[1]; j++) {
+                sumUs += playlist.segments.get(j).durationUs;
+            }
+            blockUs[i] = sumUs;
+            adLike[i] = isAdLikeBlock(block[1], sumUs, medianUs);
+        }
+
+        // 众数只在非最后一块、且非广告型块里取（广告型块不作正文参照）。
         Map<Integer, Integer> frequency = new HashMap<>();
         for (int i = 0; i < blocks.size() - 1; i++) {
+            if (adLike[i]) continue;
             int size = blocks.get(i)[1];
             Integer count = frequency.get(size);
             frequency.put(size, count == null ? 1 : count + 1);
@@ -192,19 +232,44 @@ public final class HlsAdTimeline {
                 modeSize = entry.getKey();
             }
         }
-        if (modeSize <= 0) return null;
 
+        long weakMaxUs = modeFrequency >= 3 ? MAX_AUTO_SKIP_BLOCK_US : WEAK_CANDIDATE_MAX_US;
         boolean[] ads = new boolean[playlist.segments.size()];
         boolean any = false;
         for (int i = 0; i < blocks.size() - 1; i++) {
             int[] block = blocks.get(i);
             int size = block[1];
-            boolean candidate = size < modeSize && (size * 2 <= modeSize || modeFrequency >= 2);
+            boolean candidate = adLike[i]
+                    || (modeSize > 0 && size < modeSize
+                            && (size * 2 <= modeSize || modeFrequency >= 2)
+                            && blockUs[i] <= weakMaxUs);
             if (!candidate) continue;
             for (int j = block[0]; j < block[0] + size; j++) ads[j] = true;
             any = true;
         }
         return any ? ads : null;
+    }
+
+    /**
+     * 广告型块：短总时长 + 少分片 + 平均段时长明显高于全表段时长中位数
+     * （≥1.8 倍，整数运算避免浮点）。三重条件同时满足的正文块很少；
+     * 片头/回顾等短正文块通常段时长与正文一致，不命中第三条。
+     */
+    private static boolean isAdLikeBlock(int segmentCount, long blockUs, long medianUs) {
+        return segmentCount <= AD_LIKE_BLOCK_MAX_SEGMENTS
+                && blockUs <= AD_LIKE_BLOCK_MAX_US
+                && medianUs > 0 && medianUs <= AD_LIKE_BLOCK_MAX_US
+                && blockUs * 10 >= segmentCount * medianUs * 18;
+    }
+
+    /** 全表分片时长中位数（微秒）；偶数个取中间两值平均。 */
+    private static long medianSegmentUs(Playlist playlist) {
+        int count = playlist.segments.size();
+        long[] durations = new long[count];
+        for (int i = 0; i < count; i++) durations[i] = playlist.segments.get(i).durationUs;
+        Arrays.sort(durations);
+        int mid = count / 2;
+        return count % 2 == 1 ? durations[mid] : (durations[mid - 1] + durations[mid]) / 2;
     }
 
     // ------------------------------------------------------------------ 护栏与区间构建
