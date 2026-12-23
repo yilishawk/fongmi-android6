@@ -385,6 +385,9 @@
     <string name="update_version">发现新版本 <xliff:g name="name">%s</xliff:g></string>
     <string name="update_check">正在检测更新…</string>
     <string name="update_latest">已是最新版本</string>
+    <string name="update_version_detail">发现新版本 %1$s (%2$d)，当前 %3$s (%4$d)</string>
+    <string name="update_check_detail">正在检测更新…当前 %1$s (%2$d)</string>
+    <string name="update_latest_detail">已是最新版本：%1$s (%2$d)</string>
     <string name="update_confirm">更新</string>
     <string name="update_install_unavailable">系统没有可用的安装组件，请手动安装。</string>
     <string name="update_failed">更新检测失败</string>
