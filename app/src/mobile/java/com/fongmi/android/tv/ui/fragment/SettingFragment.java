@@ -27,6 +27,7 @@ import com.fongmi.android.tv.impl.ConfigListener;
 import com.fongmi.android.tv.impl.LiveListener;
 import com.fongmi.android.tv.impl.SiteListener;
 import com.fongmi.android.tv.impl.UpdateProxyListener;
+import com.fongmi.android.tv.setting.CacheSetting;
 import com.fongmi.android.tv.setting.PlayerSetting;
 import com.fongmi.android.tv.setting.Setting;
 import com.fongmi.android.tv.ui.activity.HomeActivity;
@@ -106,6 +107,7 @@ public class SettingFragment extends BaseFragment implements ConfigListener, Sit
         mBinding.debugLogText.setText(Setting.getSwitch(Setting.isDebugLog()));
         mBinding.sizeText.setText((size = ResUtil.getStringArray(R.array.select_size))[PlayerSetting.getSize()]);
         mBinding.updateProxyText.setText(getUpdateProxyText());
+        setAutoCacheText();
     }
 
     private String getUpdateProxyText() {
@@ -130,6 +132,7 @@ public class SettingFragment extends BaseFragment implements ConfigListener, Sit
         mBinding.wall.setOnClickListener(this::onWall);
         mBinding.size.setOnClickListener(this::setSize);
         mBinding.cache.setOnClickListener(this::onCache);
+        mBinding.autoCache.setOnClickListener(this::onAutoCache);
         mBinding.backup.setOnClickListener(this::onBackup);
         mBinding.player.setOnClickListener(this::onPlayer);
         mBinding.danmaku.setOnClickListener(this::onDanmaku);
@@ -331,6 +334,15 @@ public class SettingFragment extends BaseFragment implements ConfigListener, Sit
         OkHttp.dns().setDoh(doh);
         Setting.putDoh(doh.toString());
         mBinding.dohText.setText(doh.getName());
+    }
+
+    private void setAutoCacheText() {
+        mBinding.autoCacheText.setText(CacheSetting.isEnabled() ? CacheSetting.getLabel() : getString(R.string.setting_off));
+    }
+
+    private void onAutoCache(View view) {
+        CacheSetting.putIndex(CacheSetting.nextIndex());
+        setAutoCacheText();
     }
 
     private void onCache(View view) {

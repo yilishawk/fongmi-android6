@@ -14,6 +14,7 @@ import androidx.core.os.HandlerCompat;
 
 import com.fongmi.android.tv.setting.ProxySetting;
 import com.fongmi.android.tv.setting.Setting;
+import com.fongmi.android.tv.utils.CacheCleaner;
 import com.fongmi.android.tv.utils.NativeCompat;
 import com.fongmi.android.tv.utils.Notify;
 import com.fongmi.android.tv.utils.PreviousProcessExitLogger;
@@ -106,6 +107,8 @@ public class App extends Application implements Application.ActivityLifecycleCal
             PreviousProcessExitLogger.log(this);
         }
         ProxySetting.apply();
+        // 自动清理缓存：后台跑，不阻塞冷启动；设置里关掉时内部直接返回。
+        CacheCleaner.cleanAsync();
     }
 
     @Override
