@@ -3,12 +3,14 @@ package com.fongmi.android.tv.player.extractor;
 import android.net.Uri;
 import android.os.SystemClock;
 
+import com.fongmi.android.tv.Constant;
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.bean.Episode;
 import com.fongmi.android.tv.exception.ExtractException;
 import com.fongmi.android.tv.utils.Download;
 import com.fongmi.android.tv.utils.ResUtil;
 import com.fongmi.android.tv.utils.UrlUtil;
+import com.github.catvod.crawler.SpiderDebug;
 import com.github.catvod.utils.Crypto;
 import com.github.catvod.utils.Path;
 import com.xunlei.downloadlib.XLTaskHelper;
@@ -42,13 +44,31 @@ public class Thunder implements Source.Extractor {
         String name = uri.getQueryParameter("name");
         int index = Integer.parseInt(uri.getQueryParameter("index"));
         taskId = XLTaskHelper.get().addTorrentTask(torrent, parent, index);
-        for (int i = 0; i < 100; i++) {
-            XLTaskInfo info = XLTaskHelper.get().getBtSubTaskInfo(taskId, index).mTaskInfo;
-            if (info.mTaskStatus == 3) throw new ExtractException(info.getErrorMsg());
-            if (info.mTaskStatus != 0) return XLTaskHelper.get().getLocalUrl(new File(parent, name));
+        long start = SystemClock.elapsedRealtime();
+        XLTaskInfo info = null;
+        while (SystemClock.elapsedRealtime() - start < Constant.TIMEOUT_VOD) {
+            info = XLTaskHelper.get().getBtSubTaskInfo(taskId, index).mTaskInfo;
+            if (info.mTaskStatus == 3) {
+                log("subtask", start, info, torrent);
+                throw new ExtractException(info.getErrorMsg());
+            }
+            if (info.mTaskStatus != 0) {
+                log("subtask", start, info, torrent);
+                return XLTaskHelper.get().getLocalUrl(new File(parent, name));
+            }
             SystemClock.sleep(100);
         }
+        log("subtask-timeout", start, info, torrent);
         throw new ExtractException(ResUtil.getString(R.string.error_play_timeout));
+    }
+
+    private static void log(String stage, long start, XLTaskInfo info, File saveFile) {
+        SpiderDebug.log("thunder", "stage=%s cost=%dms status=%d errorCode=%d downloadSize=%d saveFileExists=%s",
+                stage, SystemClock.elapsedRealtime() - start,
+                info == null ? -1 : info.mTaskStatus,
+                info == null ? -1 : info.mErrorCode,
+                info == null ? -1 : info.mDownloadSize,
+                saveFile != null && saveFile.exists());
     }
 
     private String addThunderTask(String url) {
@@ -95,24 +115,36 @@ public class Thunder implements Source.Extractor {
         }
 
         @Override
-        public List<Episode> call() {
+        public List<Episode> call() throws Exception {
             boolean torrent = isTorrent(url);
             GetTaskId taskId = XLTaskHelper.get().parse(url, Path.thunder(Crypto.md5(url)));
             if (!torrent && !taskId.getRealUrl().startsWith("magnet")) return Arrays.asList(create(taskId));
             if (torrent && url.startsWith("http")) Download.create(url, taskId.getSaveFile()).get();
-            if (!torrent) waitDone(taskId);
             try {
+                if (!torrent) waitDone(taskId);
                 return XLTaskHelper.get().getTorrentInfo(taskId.getSaveFile()).getMedias().stream().map(this::create).toList();
             } finally {
                 XLTaskHelper.get().stopTask(taskId);
             }
         }
 
-        private void waitDone(GetTaskId taskId) {
-            for (int i = 0; i < 100; i++) {
-                if (XLTaskHelper.get().getTaskInfo(taskId).getTaskStatus() == 2) return;
+        private void waitDone(GetTaskId taskId) throws Exception {
+            long start = SystemClock.elapsedRealtime();
+            XLTaskInfo info = null;
+            while (SystemClock.elapsedRealtime() - start < Constant.TIMEOUT_VOD) {
+                info = XLTaskHelper.get().getTaskInfo(taskId);
+                if (info.getTaskStatus() == 3) {
+                    log("metadata", start, info, taskId.getSaveFile());
+                    throw new ExtractException(info.getErrorMsg());
+                }
+                if (info.getTaskStatus() == 2) {
+                    log("metadata", start, info, taskId.getSaveFile());
+                    return;
+                }
                 SystemClock.sleep(100);
             }
+            log("metadata-timeout", start, info, taskId.getSaveFile());
+            throw new ExtractException(ResUtil.getString(R.string.error_play_timeout));
         }
     }
 }
