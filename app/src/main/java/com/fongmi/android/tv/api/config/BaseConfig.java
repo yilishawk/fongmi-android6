@@ -107,7 +107,49 @@ public abstract class BaseConfig {
 
     /** 网络拉取并解码订阅文本（原 Vod/Live 的 Decoder.getJson 路径）。 */
     protected String fetch(Config config) throws Throwable {
-        return Decoder.getJson(UrlUtil.convert(config.getUrl()), getTag());
+        return fetch(config, false);
+    }
+
+    /**
+     * fresh=true（手动更新/后台比对，depot 内层随 Mode 递归同样 fresh）：
+     * http(s) 订阅加 cache-buster 参数并带 Cache-Control: no-cache，绕 gh 代理/CDN
+     * 对原样 URL 的缓存。壳子 OkHttp 本身未设 HTTP cache（getBuilder 无 cache()），
+     * 拉到旧配置只可能来自中间层。本地文件/assets/proxy 等非 http(s) 原样走
+     * convert，不拼参数、不加头。缓存 key/hash 仍按原订阅 URL，buster 不进 ConfigCache。
+     */
+    protected String fetch(Config config, boolean fresh) throws Throwable {
+        String url = config.getUrl();
+        if (!fresh || !isHttp(url)) return Decoder.getJson(UrlUtil.convert(url), getTag());
+        return Decoder.getJson(cacheBuster(url), getTag(), true);
+    }
+
+    private static boolean isHttp(String url) {
+        String scheme = UrlUtil.scheme(url);
+        return "http".equals(scheme) || "https".equals(scheme);
+    }
+
+    /**
+     * 给订阅 URL 拼 _t=&lt;毫秒&gt;：已有 query 用 &amp; 续接，fragment 保持在最后，
+     * 已有 _t 先剔除再拼（避免服务端取第一个旧值）。query 里嵌着完整 URL
+     * （?https://... 代理形式）时续接会改掉被代理地址，跳过 buster、只靠 no-cache 头。
+     */
+    static String cacheBuster(String url) {
+        int fragment = url.indexOf('#');
+        String base = fragment == -1 ? url : url.substring(0, fragment);
+        String suffix = fragment == -1 ? "" : url.substring(fragment);
+        int query = base.indexOf('?');
+        if (query != -1 && base.substring(query + 1).contains("://")) return url;
+        StringBuilder result = new StringBuilder();
+        if (query == -1) {
+            result.append(base).append('?');
+        } else {
+            result.append(base, 0, query + 1);
+            for (String param : base.substring(query + 1).split("&")) {
+                if (param.isEmpty() || param.equals("_t") || param.startsWith("_t=")) continue;
+                result.append(param).append('&');
+            }
+        }
+        return result.append("_t=").append(System.currentTimeMillis()).append(suffix).toString();
     }
 
     /** 子类 clear() 时调用：标记当前已加载状态失效。 */
@@ -231,7 +273,7 @@ public abstract class BaseConfig {
      */
     protected String loadOrUpdate(Config config, Mode mode) throws Throwable {
         if (!cacheable() || config == null || TextUtils.isEmpty(config.getUrl())) {
-            String json = fetch(config);
+            String json = fetch(config, mode == Mode.UPDATE);
             validate(json);
             if (!isDepot(json)) clearConfig();
             return parse(config, json, mode);
@@ -270,14 +312,14 @@ public abstract class BaseConfig {
             log("fetched and cached " + shortKey);
             return result;
         }
-        // Mode.UPDATE：先拉取+校验，失败直接抛，当前已加载配置与旧缓存原样保留。
-        String json = fetch(config);
+        // Mode.UPDATE：fresh 拉取+校验，失败直接抛，当前已加载配置与旧缓存原样保留。
+        String json = fetch(config, true);
         validate(json);
         String cached = ConfigCache.read(type, url);
         boolean sameCache = cached != null && ConfigCache.hash(cached).equals(ConfigCache.hash(json));
         if (sameCache && !isDepot(json) && loaded && ConfigCache.hash(json).equals(loadedHashes.get(key))) {
             CHECKED.add(key);
-            log("update latest " + shortKey);
+            log("update latest (fresh) " + shortKey);
             return RESULT_LATEST;
         }
         // depot 不在这里 clear：内层 loadOrUpdate 拉取成功后才 clear+解析，
@@ -315,9 +357,9 @@ public abstract class BaseConfig {
         String shortKey = ConfigCache.shortKey(type, url);
         Task.execute(() -> {
             try {
-                String json = fetch(config);
+                String json = fetch(config, true);
                 if (ConfigCache.hash(json).equals(ConfigCache.hash(cached))) {
-                    log("check latest " + shortKey);
+                    log("check latest (fresh) " + shortKey);
                     return;
                 }
                 validate(json);

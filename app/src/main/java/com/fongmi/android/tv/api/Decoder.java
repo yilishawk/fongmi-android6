@@ -9,6 +9,9 @@ import com.github.catvod.utils.Json;
 import com.github.catvod.utils.Util;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -19,8 +22,22 @@ public class Decoder {
 
     private static final Pattern JS_URI = Pattern.compile("\"(\\.|\\.\\.)/(.?|.+?)\\.js\\?(.?|.+?)\"");
 
+    /** fresh 拉取（手动更新/后台比对）用：要求中间层（gh 代理/CDN）回源校验，不吃缓存。 */
+    private static final Map<String, String> NO_CACHE = noCacheHeaders();
+
+    private static Map<String, String> noCacheHeaders() {
+        Map<String, String> headers = new HashMap<>();
+        headers.put("Cache-Control", "no-cache");
+        headers.put("Pragma", "no-cache");
+        return Collections.unmodifiableMap(headers);
+    }
+
     public static String getJson(String url, String tag) throws Exception {
-        try (Response res = OkHttp.newCall(url, tag).execute()) {
+        return getJson(url, tag, false);
+    }
+
+    public static String getJson(String url, String tag, boolean fresh) throws Exception {
+        try (Response res = (fresh ? OkHttp.newCall(url, tag, NO_CACHE) : OkHttp.newCall(url, tag)).execute()) {
             HttpUrl httpUrl = res.request().url();
             int size = HttpUrl.parse(url).querySize();
             if (httpUrl.querySize() == size) url = httpUrl.toString();

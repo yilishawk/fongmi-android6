@@ -158,6 +158,10 @@ public class OkHttp {
         return client().newCall(new Request.Builder().url(url).tag(tag).build());
     }
 
+    public static Call newCall(String url, String tag, Map<String, String> headers) {
+        return client().newCall(new Request.Builder().url(url).tag(tag).headers(Headers.of(headers)).build());
+    }
+
     public static Call newCall(OkHttpClient client, String url) {
         return client.newCall(new Request.Builder().url(url).build());
     }
