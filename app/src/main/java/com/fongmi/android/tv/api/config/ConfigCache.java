@@ -82,7 +82,19 @@ public class ConfigCache {
         }
     }
 
-    /** 缓存文件最后写入时间（设置页「上次更新时间」），无缓存返回 0。 */
+    /**
+     * 手动更新成功（已是最新或已更新）后刷新缓存文件时间，持久化「上次检查/更新时间」。
+     * 内容没变时不会 write，只靠文件 mtime 显示会永远停在上次内容变化的时间。
+     */
+    public static void touch(int type, String url) {
+        if (TextUtils.isEmpty(url)) return;
+        synchronized (LOCK) {
+            File file = file(type, url);
+            if (file.exists()) file.setLastModified(System.currentTimeMillis());
+        }
+    }
+
+    /** 缓存文件时间（设置页「上次更新时间」，手动更新成功即刷新），无缓存返回 0。 */
     public static long lastUpdateTime(int type, String url) {
         if (TextUtils.isEmpty(url)) return 0;
         File file = file(type, url);
