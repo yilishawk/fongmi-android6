@@ -12,6 +12,7 @@ import androidx.viewbinding.ViewBinding;
 import com.fongmi.android.tv.BuildConfig;
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.Updater;
+import com.fongmi.android.tv.api.config.BaseConfig;
 import com.fongmi.android.tv.api.config.LiveConfig;
 import com.fongmi.android.tv.api.config.VodConfig;
 import com.fongmi.android.tv.api.config.WallConfig;
@@ -52,8 +53,11 @@ import org.greenrobot.eventbus.EventBus;
 import org.greenrobot.eventbus.Subscribe;
 import org.greenrobot.eventbus.ThreadMode;
 
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 
 public class SettingFragment extends BaseFragment implements ConfigListener, SiteListener, LiveListener, ThemeDialog.Listener, UpdateProxyListener {
 
@@ -96,6 +100,7 @@ public class SettingFragment extends BaseFragment implements ConfigListener, Sit
         mBinding.liveUrl.setText(LiveConfig.getDesc());
         mBinding.wallUrl.setText(WallConfig.getDesc());
         mBinding.versionText.setText(BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")");
+        setConfigUpdateText();
         setOtherText();
         setCacheText();
     }
@@ -133,6 +138,7 @@ public class SettingFragment extends BaseFragment implements ConfigListener, Sit
         mBinding.size.setOnClickListener(this::setSize);
         mBinding.cache.setOnClickListener(this::onCache);
         mBinding.autoCache.setOnClickListener(this::onAutoCache);
+        mBinding.configUpdate.setOnClickListener(this::onConfigUpdate);
         mBinding.backup.setOnClickListener(this::onBackup);
         mBinding.player.setOnClickListener(this::onPlayer);
         mBinding.danmaku.setOnClickListener(this::onDanmaku);
@@ -345,6 +351,62 @@ public class SettingFragment extends BaseFragment implements ConfigListener, Sit
         setAutoCacheText();
     }
 
+    // 更新配置：强制拉点播+直播订阅比对（直播 sync 于点播时只更点播，lives 随点播配置同步）。
+    // 行尾显示上次更新时间（缓存文件时间，filesDir/config/，清缓存不清配置）。
+    private void setConfigUpdateText() {
+        long time = Math.max(VodConfig.get().lastUpdateTime(), LiveConfig.get().isSync() ? 0 : LiveConfig.get().lastUpdateTime());
+        mBinding.configUpdateText.setText(time > 0 ? new SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(new Date(time)) : getString(R.string.config_update_never));
+    }
+
+    private void onConfigUpdate(View view) {
+        boolean vod = !TextUtils.isEmpty(VodConfig.getUrl());
+        boolean live = !LiveConfig.get().isSync() && !TextUtils.isEmpty(LiveConfig.getUrl());
+        if (!vod && !live) {
+            Notify.show(R.string.config_update_fail);
+            return;
+        }
+        Notify.progress(requireActivity());
+        if (!vod) {
+            updateLiveConfig(live, false, false);
+            return;
+        }
+        VodConfig.get().update(new Callback() {
+            @Override
+            public void success(String result) {
+                updateLiveConfig(live, BaseConfig.RESULT_UPDATED.equals(result), false);
+            }
+
+            @Override
+            public void error(String msg) {
+                updateLiveConfig(live, false, true);
+            }
+        });
+    }
+
+    private void updateLiveConfig(boolean live, boolean updated, boolean failed) {
+        if (!live) {
+            finishConfigUpdate(updated, failed);
+            return;
+        }
+        LiveConfig.get().update(new Callback() {
+            @Override
+            public void success(String result) {
+                finishConfigUpdate(updated || BaseConfig.RESULT_UPDATED.equals(result), failed);
+            }
+
+            @Override
+            public void error(String msg) {
+                finishConfigUpdate(updated, true);
+            }
+        });
+    }
+
+    private void finishConfigUpdate(boolean updated, boolean failed) {
+        Notify.dismiss();
+        setConfigUpdateText();
+        Notify.show(failed ? R.string.config_update_fail : updated ? R.string.config_update_success : R.string.config_update_latest);
+    }
+
     private void onCache(View view) {
         FileUtil.clearCache(new Callback() {
             @Override
@@ -396,12 +458,14 @@ public class SettingFragment extends BaseFragment implements ConfigListener, Sit
         mBinding.vodUrl.setText(VodConfig.getDesc());
         mBinding.liveUrl.setText(LiveConfig.getDesc());
         mBinding.wallUrl.setText(WallConfig.getDesc());
+        setConfigUpdateText();
     }
 
     @Override
     public void onHiddenChanged(boolean hidden) {
         if (hidden) return;
         setCacheText();
+        setConfigUpdateText();
     }
 
     @Override
