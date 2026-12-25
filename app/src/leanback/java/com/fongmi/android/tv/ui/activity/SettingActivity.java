@@ -12,6 +12,7 @@ import com.fongmi.android.tv.BuildConfig;
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.Updater;
 import com.fongmi.android.tv.api.config.BaseConfig;
+import com.fongmi.android.tv.api.loader.BaseLoader;
 import com.fongmi.android.tv.api.config.LiveConfig;
 import com.fongmi.android.tv.api.config.VodConfig;
 import com.fongmi.android.tv.api.config.WallConfig;
@@ -323,10 +324,12 @@ public class SettingActivity extends BaseActivity implements ConfigListener, Sit
     }
 
     // 更新配置：强制拉点播+直播订阅比对（直播 sync 于点播时只更点播，lives 随点播配置同步）。
-    // 行尾显示上次更新时间（缓存文件时间，filesDir/config/，清缓存不清配置）。
+    // 行尾显示当前 jar 短哈希 + 上次检查/更新时间（缓存文件时间，清缓存不清配置）。
     private void setConfigUpdateText() {
         long time = Math.max(VodConfig.get().lastUpdateTime(), LiveConfig.get().isSync() ? 0 : LiveConfig.get().lastUpdateTime());
-        mBinding.configUpdateText.setText(time > 0 ? new SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(new Date(time)) : getString(R.string.config_update_never));
+        String text = time > 0 ? new SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(new Date(time)) : getString(R.string.config_update_never);
+        String hash = BaseLoader.get().jarHash();
+        mBinding.configUpdateText.setText(hash.isEmpty() ? text : "jar " + hash + " \u00b7 " + text);
     }
 
     private void onConfigUpdate(View view) {
