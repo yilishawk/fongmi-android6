@@ -328,6 +328,7 @@ public abstract class BaseConfig {
             // 不改变配置内容，parseJar 又因 loader 已存在直接返回，不刷永远是旧 jar。
             int jar = refreshJar(json);
             if (jar == BaseLoader.JAR_REFRESH_FAILED) throw new java.io.IOException("jar refresh failed");
+            ConfigCache.touch(type, url);
             log("update latest (fresh) " + shortKey + (jar == BaseLoader.JAR_REFRESH_UPDATED ? " jar refreshed" : ""));
             return jar == BaseLoader.JAR_REFRESH_UPDATED ? RESULT_UPDATED : RESULT_LATEST;
         }
@@ -340,6 +341,7 @@ public abstract class BaseConfig {
         // 刷 jar 失败只记日志（旧 jar 保留可用），不推翻已生效的新配置。
         int jar = isDepot(json) ? BaseLoader.JAR_REFRESH_SKIPPED : refreshJar(json);
         ConfigCache.write(type, url, json);
+        ConfigCache.touch(type, url);
         markLoaded(key, json);
         CHECKED.add(key);
         log("update updated " + shortKey + (sameCache ? " (reapplied)" : ""));
