@@ -277,6 +277,12 @@
     <string name="setting_proxy">Proxy</string>
     <string name="setting_cache">暫存</string>
     <string name="setting_auto_cache">自動清理</string>
+    <string name="setting_config_update">更新配置</string>
+    <string name="config_update_latest">已是最新</string>
+    <string name="config_update_success">配置已更新</string>
+    <string name="config_update_fail">更新失敗，已保留舊配置</string>
+    <string name="config_update_next">配置有更新，下次啟動生效</string>
+    <string name="config_update_never">從未更新</string>
     <string name="setting_backup">備份</string>
     <string name="setting_restore">還原</string>
     <string name="setting_version">版本</string>
