@@ -10,6 +10,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
+import java.util.Map;
 import java.util.concurrent.Future;
 import java.util.function.Consumer;
 
@@ -27,6 +28,7 @@ public class Download {
     private volatile Call call;
     private volatile boolean canceled;
 
+    private Map<String, String> headers;
     private Callback callback;
     private Future<?> future;
     private int lastProgress;
@@ -46,6 +48,11 @@ public class Download {
 
     public Download tag(String tag) {
         this.tag = tag;
+        return this;
+    }
+
+    public Download headers(Map<String, String> headers) {
+        this.headers = headers;
         return this;
     }
 
@@ -90,7 +97,7 @@ public class Download {
     }
 
     private Call createCall() {
-        Call request = OkHttp.newCall(url, tag);
+        Call request = headers == null || headers.isEmpty() ? OkHttp.newCall(url, tag) : OkHttp.newCall(url, tag, headers);
         call = request;
         return request;
     }

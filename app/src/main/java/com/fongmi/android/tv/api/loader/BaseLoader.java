@@ -21,6 +21,11 @@ import dalvik.system.DexClassLoader;
 
 public class BaseLoader {
 
+    public static final int JAR_REFRESH_FAILED = JarLoader.REFRESH_FAILED;
+    public static final int JAR_REFRESH_UNCHANGED = JarLoader.REFRESH_UNCHANGED;
+    public static final int JAR_REFRESH_UPDATED = JarLoader.REFRESH_UPDATED;
+    public static final int JAR_REFRESH_SKIPPED = JarLoader.REFRESH_SKIPPED;
+
     private final JarLoader jarLoader;
     private final PyLoader pyLoader;
     private final JsLoader jsLoader;
@@ -88,6 +93,15 @@ public class BaseLoader {
         String key = Crypto.md5(jar);
         jarLoader.parseJar(key, jar);
         if (recent) jarLoader.setRecent(key);
+    }
+
+    /** 强制重下 jar 并重载（手动更新配置用），失败保留旧 jar。返回 JAR_REFRESH_*。 */
+    public int refreshJar(String jar, boolean recent) {
+        if (TextUtils.isEmpty(jar)) return JAR_REFRESH_SKIPPED;
+        String key = Crypto.md5(jar);
+        int result = jarLoader.refreshJar(key, jar);
+        if (recent && result != JAR_REFRESH_FAILED) jarLoader.setRecent(key);
+        return result;
     }
 
     public DexClassLoader dex(String jar) {

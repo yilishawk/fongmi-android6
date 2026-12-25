@@ -5,6 +5,7 @@ import android.text.TextUtils;
 import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.api.Decoder;
+import com.fongmi.android.tv.api.loader.BaseLoader;
 import com.fongmi.android.tv.bean.Config;
 import com.fongmi.android.tv.event.ConfigEvent;
 import com.fongmi.android.tv.impl.Callback;
@@ -38,7 +39,9 @@ import java.util.concurrent.atomic.AtomicInteger;
  *     有变化只写缓存并 toast「配置有更新，下次启动生效」，不打扰观影、不自动重载；
  *     无缓存走原网络拉取，成功写缓存；缓存解析失败回退网络拉取。</li>
  * <li>update：手动强制拉订阅，hash 相同回 RESULT_LATEST；
- *     不同写缓存并立即重新解析生效；拉取失败保留当前已加载配置不清空。</li>
+ *     不同写缓存并立即重新解析生效；拉取失败保留当前已加载配置不清空。
+ *     无论配置是否变化，手动更新都强制重下 spider jar 并重载（无 md5 的
+ *     jar URL 配置内容不变时靠这条生效）；后台比对不强制。</li>
  * </ul>
  * Wall（壁纸图片）不参与缓存，走原 load(Config) 路径。
  */
@@ -276,7 +279,9 @@ public abstract class BaseConfig {
             String json = fetch(config, mode == Mode.UPDATE);
             validate(json);
             if (!isDepot(json)) clearConfig();
-            return parse(config, json, mode);
+            String result = parse(config, json, mode);
+            if (mode == Mode.UPDATE && !isDepot(json)) refreshJar(json);
+            return result;
         }
         int type = cacheType();
         String url = config.getUrl();
@@ -319,24 +324,43 @@ public abstract class BaseConfig {
         boolean sameCache = cached != null && ConfigCache.hash(cached).equals(ConfigCache.hash(json));
         if (sameCache && !isDepot(json) && loaded && ConfigCache.hash(json).equals(loadedHashes.get(key))) {
             CHECKED.add(key);
-            log("update latest (fresh) " + shortKey);
-            return RESULT_LATEST;
+            // 配置没变也要强制刷 jar：spider 是无 md5 的固定 URL 时 jar 更新
+            // 不改变配置内容，parseJar 又因 loader 已存在直接返回，不刷永远是旧 jar。
+            int jar = refreshJar(json);
+            if (jar == BaseLoader.JAR_REFRESH_FAILED) throw new java.io.IOException("jar refresh failed");
+            log("update latest (fresh) " + shortKey + (jar == BaseLoader.JAR_REFRESH_UPDATED ? " jar refreshed" : ""));
+            return jar == BaseLoader.JAR_REFRESH_UPDATED ? RESULT_UPDATED : RESULT_LATEST;
         }
         // depot 不在这里 clear：内层 loadOrUpdate 拉取成功后才 clear+解析，
-        // 内层拉取失败时当前配置不被清空。普通配置此时拉取已成功，clear 后立即解析生效
-        // （spider jar md5 变化时 parseJar 自然更新 jar）。
+        // 内层拉取失败时当前配置不被清空。普通配置此时拉取已成功，clear 后立即解析生效。
+        // 解析后仍强制刷 jar：spider URL 不变（无 md5）时 parseJar 不会重下。
         boolean hadLoadedHash = loadedHashes.containsKey(key);
         if (!isDepot(json)) clearConfig();
         String inner = parse(config, json, mode);
+        // 刷 jar 失败只记日志（旧 jar 保留可用），不推翻已生效的新配置。
+        int jar = isDepot(json) ? BaseLoader.JAR_REFRESH_SKIPPED : refreshJar(json);
         ConfigCache.write(type, url, json);
         markLoaded(key, json);
         CHECKED.add(key);
         log("update updated " + shortKey + (sameCache ? " (reapplied)" : ""));
         // depot 外层未变时以最内层结果为准；外层变了即算已更新。
         if (isDepot(json)) return sameCache ? inner : RESULT_UPDATED;
-        // 与缓存相同且本进程还没加载过它（只是把缓存内容首次解析生效）算已是最新；
-        // 后台比对已写新缓存、内存还是旧配置时手动更新是真更新，算已更新。
+        // 与缓存相同且本进程还没加载过它（只是把缓存内容首次解析生效）算已是最新，
+        // 但 jar 真刷新了算已更新；后台比对已写新缓存、内存还是旧配置时手动更新是真更新。
+        if (jar == BaseLoader.JAR_REFRESH_UPDATED) return RESULT_UPDATED;
         return sameCache && !hadLoadedHash ? RESULT_LATEST : RESULT_UPDATED;
+    }
+
+    /** 手动更新时强制重下并重载配置里的 spider jar（后台比对不调用）。 */
+    private int refreshJar(String json) {
+        try {
+            String spider = Json.safeString(Json.parse(json).getAsJsonObject(), "spider");
+            if (TextUtils.isEmpty(spider)) return BaseLoader.JAR_REFRESH_SKIPPED;
+            return BaseLoader.get().refreshJar(spider, cacheType() == VOD);
+        } catch (Throwable e) {
+            log("jar refresh skip " + e);
+            return BaseLoader.JAR_REFRESH_SKIPPED;
+        }
     }
 
     private void markLoaded(String key, String json) {
