@@ -3,7 +3,6 @@ package com.fongmi.android.tv.api.config;
 import android.text.TextUtils;
 
 import com.fongmi.android.tv.App;
-import com.fongmi.android.tv.api.Decoder;
 import com.fongmi.android.tv.api.loader.BaseLoader;
 import com.fongmi.android.tv.bean.Config;
 import com.fongmi.android.tv.bean.Depot;
@@ -13,7 +12,6 @@ import com.fongmi.android.tv.bean.Site;
 import com.fongmi.android.tv.event.ConfigEvent;
 import com.fongmi.android.tv.event.RefreshEvent;
 import com.fongmi.android.tv.impl.Callback;
-import com.fongmi.android.tv.utils.UrlUtil;
 import com.github.catvod.bean.Doh;
 import com.github.catvod.bean.Header;
 import com.github.catvod.bean.Proxy;
@@ -79,6 +77,7 @@ public class VodConfig extends BaseConfig {
     }
 
     public VodConfig clear() {
+        resetLoaded();
         ads = null;
         doh = null;
         home = null;
@@ -110,9 +109,52 @@ public class VodConfig extends BaseConfig {
     }
 
     @Override
+    protected boolean cacheable() {
+        return true;
+    }
+
+    @Override
+    protected int cacheType() {
+        return VOD;
+    }
+
+    @Override
+    protected void clearConfig() {
+        clear();
+    }
+
+    @Override
     protected void load(Config config) throws Throwable {
-        String json = Decoder.getJson(UrlUtil.convert(config.getUrl()), TAG);
-        checkJson(config, Json.parse(json).getAsJsonObject());
+        loadOrUpdate(config, Mode.LOAD);
+    }
+
+    @Override
+    protected boolean isDepot(String json) {
+        try {
+            return Json.parse(json).getAsJsonObject().has("urls");
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+
+    @Override
+    protected void validate(String json) throws Throwable {
+        JsonObject object = Json.parse(json).getAsJsonObject();
+        if (object.has("msg")) throw new Exception(object.get("msg").getAsString());
+        if (object.has("urls") && Depot.arrayFrom(object.getAsJsonArray("urls").toString()).isEmpty()) throw new Exception("Depot urls is empty");
+    }
+
+    @Override
+    protected String parse(Config config, String json, Mode mode) throws Throwable {
+        JsonObject object = Json.parse(json).getAsJsonObject();
+        if (object.has("msg")) {
+            throw new Exception(object.get("msg").getAsString());
+        } else if (object.has("urls")) {
+            return parseDepot(config, object, mode);
+        } else {
+            parseConfig(config, object);
+            return RESULT_UPDATED;
+        }
     }
 
     @Override
@@ -120,23 +162,23 @@ public class VodConfig extends BaseConfig {
         return !getSites().isEmpty();
     }
 
-    private void checkJson(Config config, JsonObject object) throws Throwable {
-        if (object.has("msg")) {
-            throw new Exception(object.get("msg").getAsString());
-        } else if (object.has("urls")) {
-            parseDepot(config, object);
-        } else {
-            parseConfig(config, object);
-        }
-    }
-
-    private void parseDepot(Config config, JsonObject object) throws Throwable {
+    private String parseDepot(Config config, JsonObject object, Mode mode) throws Throwable {
         List<Depot> items = Depot.arrayFrom(object.getAsJsonArray("urls").toString());
         List<Config> configs = new ArrayList<>();
         for (Depot item : items) configs.add(Config.find(item, VOD));
         if (configs.isEmpty()) throw new Exception("Depot urls is empty");
-        load(this.config = configs.get(0));
+        // 内层配置各自走缓存（LOAD 缓存秒开/UPDATE 强制比对），不串扰外层 depot 缓存。
+        // 内层失败时恢复 config 指针，当前已加载配置与订阅指向都不动（手动更新失败保留旧配置）。
+        Config previous = this.config;
+        String result;
+        try {
+            result = loadOrUpdate(this.config = configs.get(0), mode);
+        } catch (Throwable e) {
+            this.config = previous;
+            throw e;
+        }
         Config.delete(config.getUrl());
+        return result;
     }
 
     private void parseConfig(Config config, JsonObject object) {

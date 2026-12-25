@@ -504,6 +504,36 @@
 
         </androidx.appcompat.widget.LinearLayoutCompat>
 
+        <!-- 更新配置：点击强制拉订阅比对，行尾为上次更新时间（缓存文件时间） -->
+        <androidx.appcompat.widget.LinearLayoutCompat
+            android:id="@+id/configUpdate"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:background="@drawable/selector_item"
+            android:focusable="true"
+            android:focusableInTouchMode="true"
+            android:orientation="horizontal">
+
+            <com.google.android.material.textview.MaterialTextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="16dp"
+                android:text="@string/setting_config_update"
+                android:textColor="@color/white"
+                android:textSize="18sp" />
+
+            <com.google.android.material.textview.MaterialTextView
+                android:id="@+id/configUpdateText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="end"
+                android:textColor="@color/white"
+                android:textSize="18sp"
+                tools:text="12-25 13:58" />
+
+        </androidx.appcompat.widget.LinearLayoutCompat>
+
         <!-- 更新下载代理（URL 前缀，只作用于更新用的 APK 下载；点击弹输入框） -->
         <androidx.appcompat.widget.LinearLayoutCompat
             android:id="@+id/updateProxy"
