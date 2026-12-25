@@ -104,6 +104,11 @@ public class BaseLoader {
         return result;
     }
 
+    /** 当前 spider jar 内容哈希短码（前 8 位），无 jar 返回空串。 */
+    public String jarHash() {
+        return jarLoader.currentHash();
+    }
+
     public DexClassLoader dex(String jar) {
         return jarLoader.dex(jar);
     }

@@ -49,6 +49,8 @@ public class JarLoader {
     private final ConcurrentHashMap<String, Spider> spiders;
     private final ConcurrentHashMap<String, Object> locks;
     private volatile String recent;
+    /** 当前已加载 jar 的内容哈希短码（前 8 位），设置页显示用；无 jar 为空。 */
+    private volatile String currentHash = "";
 
     public JarLoader() {
         loaders = new ConcurrentHashMap<>();
@@ -64,6 +66,11 @@ public class JarLoader {
         spiders.clear();
         locks.clear();
         recent = null;
+        currentHash = "";
+    }
+
+    public String currentHash() {
+        return currentHash;
     }
 
     public void setRecent(String recent) {
@@ -78,6 +85,11 @@ public class JarLoader {
         invokeInit(loader);
         invokeProxy(key, loader);
         loaders.put(key, loader);
+        try {
+            String hash = Crypto.md5(file);
+            currentHash = hash.length() > 8 ? hash.substring(0, 8) : hash;
+        } catch (Throwable ignored) {
+        }
     }
 
     private void invokeInit(DexClassLoader loader) {
