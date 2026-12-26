@@ -41,11 +41,15 @@ import okhttp3.Response;
  * 若某源是一次性签名，测速可能消耗它——已用 Range 限量把影响降到最低，
  * 真机验证时留意该类源。</p>
  *
- * <p>集地址不是直链时（TeGou 的 parse_api|token、DuBoKu 的播放页等，
- * 要爬虫 playerContent 解析后才是真实地址）先走壳子正常播放解析链路
- * {@link SiteApi#playerContentForSpeed} 拿到真实地址+请求头再测；
+ * <p>集 id 不是直链媒体时一律先走壳子正常播放解析链路
+ * {@link SiteApi#playerContentForSpeed} 拿到真实地址+请求头再测，
+ * 不先要求 id 以 http 开头：集 id 可能根本不是 URL（如独播优选
+ * DB|/CZ|/GZ|/JP| 前缀 token），也可能是 TeGou 的 parse_api|token、
+ * DuBoKu 的播放页等，要爬虫 playerContent 解析后才是真实地址。
  * 解析并发限 2、结果缓存 10 分钟，避免重复打解析接口和打扰当前播放。
- * 解析失败/仍需嗅探时回退测原始地址，再失败标 —。</p>
+ * 解析失败/超时/仍需嗅探（needParse）直接标 —，不回退测原始 id：
+ * 非 http 的 id 测不了，http 解析页测出的也不是线路速度。
+ * 只有 http(s) 直链媒体（.m3u8/.mp4 等后缀）才跳过解析、保持原探针。</p>
  *
  * <p>回调在测速线程，调用方负责切主线程。{@link #cancel()} 取消在途请求
  * 并使后续回调失效（代次校验），换片/页面销毁时调用。</p>
@@ -92,12 +96,17 @@ public class LineSpeedTester {
     private double measure(String siteKey, String name, String rawUrl) {
         long start = System.currentTimeMillis();
         try {
-            Target target = Target.parse(rawUrl);
-            if (target == null) return fail(name, "not-http", start);
-            if (!isDirectMedia(target.url)) {
-                Target resolved = resolve(siteKey, name, rawUrl);
-                if (resolved != null) target = resolved;
-                else SpiderDebug.log("B6", "[B6] speed flag=%s resolve miss, fallback raw", name);
+            if (TextUtils.isEmpty(rawUrl)) return fail(name, "empty-id", start);
+            // 判断顺序：只有 http(s) 直链媒体才直测；其余（非 http 的
+            // token 型集 id、解析页、无媒体后缀）一律先解析拿真实地址+头，
+            // 不能先要求 http 开头，否则 token 型集 id 永远测不出。
+            Target raw = Target.parse(rawUrl);
+            Target target;
+            if (raw != null && isDirectMedia(raw.url)) {
+                target = raw;
+            } else {
+                target = resolve(siteKey, name, rawUrl);
+                if (target == null) return fail(name, "resolve-miss", start);
             }
             String url = target.url;
             Map<String, String> headers = target.headers;
@@ -128,7 +137,8 @@ public class LineSpeedTester {
 
     /**
      * 走正常播放解析链路拿真实地址：限并发 2、10 分钟缓存、总耗时上限；
-     * 解析结果仍 needParse（要 WebView 嗅探）或非 http 时返回 null 回退。
+     * 解析失败/超时、结果仍 needParse（要 WebView 嗅探）或非 http 时
+     * 返回 null，调用方直接标 —。
      */
     private Target resolve(String siteKey, String name, String rawUrl) {
         if (TextUtils.isEmpty(siteKey)) return null;
