@@ -12,6 +12,7 @@ import com.fongmi.android.tv.bean.Class;
 import com.fongmi.android.tv.bean.Result;
 import com.fongmi.android.tv.bean.Site;
 import com.fongmi.android.tv.bean.Vod;
+import com.fongmi.android.tv.playback.vod.FlagOrder;
 import com.fongmi.android.tv.player.extractor.Source;
 import com.fongmi.android.tv.utils.ResUtil;
 import com.fongmi.android.tv.utils.Sniffer;
@@ -156,7 +157,11 @@ public class SiteApi {
             Source.get().parse(vod.setFlags());
             return Result.vod(vod);
         } else if (isSpider(site)) {
-            Result result = readSpiderResult("detail", site.recent().spider().detailContent(Arrays.asList(id)));
+            Spider spider = site.recent().spider();
+            // 谁排第一谁做主线路：detailContent 之前把该站点的自定义线路
+            // 顺序传给爬虫（无顺序/普通爬虫无此方法时静默跳过）。
+            FlagOrder.passToSpider(key, spider);
+            Result result = readSpiderResult("detail", spider.detailContent(Arrays.asList(id)));
             Source.get().parse(result.getVod().setFlags());
             return result;
         } else {
