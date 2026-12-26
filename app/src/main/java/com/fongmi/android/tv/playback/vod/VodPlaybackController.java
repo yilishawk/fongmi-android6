@@ -473,7 +473,7 @@ public class VodPlaybackController {
 
     private void testSpeed(int gen, Flag flag) {
         pendingSpeed++;
-        speedTester.test(flag, speed -> App.post(() -> {
+        speedTester.test(host.getVodKey(), flag, speed -> App.post(() -> {
             if (gen != lineGeneration) return;
             flag.setSpeed(speed);
             pendingSpeed = Math.max(0, pendingSpeed - 1);

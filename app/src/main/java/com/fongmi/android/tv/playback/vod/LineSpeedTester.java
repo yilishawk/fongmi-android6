@@ -2,7 +2,9 @@ package com.fongmi.android.tv.playback.vod;
 
 import android.text.TextUtils;
 
+import com.fongmi.android.tv.api.SiteApi;
 import com.fongmi.android.tv.bean.Flag;
+import com.fongmi.android.tv.bean.Result;
 import com.github.catvod.crawler.SpiderDebug;
 import com.github.catvod.net.OkHttp;
 
@@ -17,6 +19,8 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -37,6 +41,12 @@ import okhttp3.Response;
  * 若某源是一次性签名，测速可能消耗它——已用 Range 限量把影响降到最低，
  * 真机验证时留意该类源。</p>
  *
+ * <p>集地址不是直链时（TeGou 的 parse_api|token、DuBoKu 的播放页等，
+ * 要爬虫 playerContent 解析后才是真实地址）先走壳子正常播放解析链路
+ * {@link SiteApi#playerContentForSpeed} 拿到真实地址+请求头再测；
+ * 解析并发限 2、结果缓存 10 分钟，避免重复打解析接口和打扰当前播放。
+ * 解析失败/仍需嗅探时回退测原始地址，再失败标 —。</p>
+ *
  * <p>回调在测速线程，调用方负责切主线程。{@link #cancel()} 取消在途请求
  * 并使后续回调失效（代次校验），换片/页面销毁时调用。</p>
  */
@@ -47,12 +57,20 @@ public class LineSpeedTester {
     private static final int MAX_PLAYLIST_BYTES = 256 * 1024;
     private static final Pattern HEADER_SUFFIX = Pattern.compile("@(Headers|Cookie|Referer|User-Agent)=");
 
+    private static final long RESOLVE_TIMEOUT_MS = 10_000;
+    private static final long CACHE_TTL_MS = 10 * 60_000;
+    private static final Semaphore RESOLVE_PERMITS = new Semaphore(2);
+    private static final Map<String, Cached> CACHE = new ConcurrentHashMap<>();
+
+    private record Cached(Target target, long at) {
+    }
+
     private final ExecutorService executor = Executors.newFixedThreadPool(4);
     private final Set<Call> calls = ConcurrentHashMap.newKeySet();
     private volatile int generation;
 
-    /** 测一组线路；结果 bytes/sec，0 表示失败/超时/不可测。 */
-    public void test(Flag flag, Consumer<Double> callback) {
+    /** 测一组线路；结果 bytes/sec，0 表示失败/超时/不可测。siteKey 用于解析链路。 */
+    public void test(String siteKey, Flag flag, Consumer<Double> callback) {
         if (flag == null || flag.getEpisodes().isEmpty()) {
             if (callback != null) callback.accept(0d);
             return;
@@ -60,7 +78,7 @@ public class LineSpeedTester {
         int gen = generation;
         String url = flag.getEpisodes().get(0).getUrl();
         executor.execute(() -> {
-            double speed = measure(flag.getFlag(), url);
+            double speed = measure(siteKey, flag.getFlag(), url);
             if (gen == generation && callback != null) callback.accept(speed);
         });
     }
@@ -71,11 +89,16 @@ public class LineSpeedTester {
         calls.clear();
     }
 
-    private double measure(String name, String rawUrl) {
+    private double measure(String siteKey, String name, String rawUrl) {
         long start = System.currentTimeMillis();
         try {
             Target target = Target.parse(rawUrl);
             if (target == null) return fail(name, "not-http", start);
+            if (!isDirectMedia(target.url)) {
+                Target resolved = resolve(siteKey, name, rawUrl);
+                if (resolved != null) target = resolved;
+                else SpiderDebug.log("B6", "[B6] speed flag=%s resolve miss, fallback raw", name);
+            }
             String url = target.url;
             Map<String, String> headers = target.headers;
             if (isPlaylistUrl(url)) {
@@ -90,6 +113,57 @@ public class LineSpeedTester {
             return speed;
         } catch (Throwable e) {
             return fail(name, e.getClass().getSimpleName(), start);
+        }
+    }
+
+    /** 直链媒体地址直接测，不走解析；其余（解析页/token/无后缀）先解析。 */
+    private boolean isDirectMedia(String url) {
+        String path = url.toLowerCase(Locale.ROOT);
+        int query = path.indexOf('?');
+        if (query >= 0) path = path.substring(0, query);
+        return path.endsWith(".m3u8") || path.endsWith(".mp4") || path.endsWith(".mkv")
+                || path.endsWith(".flv") || path.endsWith(".ts") || path.endsWith(".mpd")
+                || path.endsWith(".avi") || path.endsWith(".mov") || path.endsWith(".webm");
+    }
+
+    /**
+     * 走正常播放解析链路拿真实地址：限并发 2、10 分钟缓存、总耗时上限；
+     * 解析结果仍 needParse（要 WebView 嗅探）或非 http 时返回 null 回退。
+     */
+    private Target resolve(String siteKey, String name, String rawUrl) {
+        if (TextUtils.isEmpty(siteKey)) return null;
+        String key = siteKey + "|" + name + "|" + rawUrl;
+        Cached cached = CACHE.get(key);
+        if (cached != null && System.currentTimeMillis() - cached.at() < CACHE_TTL_MS) return cached.target();
+        boolean acquired = false;
+        long start = System.currentTimeMillis();
+        try {
+            acquired = RESOLVE_PERMITS.tryAcquire(RESOLVE_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            if (!acquired) return null;
+            Result result = SiteApi.playerContentForSpeed(siteKey, name, rawUrl);
+            long elapsed = System.currentTimeMillis() - start;
+            if (elapsed > RESOLVE_TIMEOUT_MS) {
+                SpiderDebug.log("B6", "[B6] speed flag=%s resolve timeout elapsed=%dms", name, elapsed);
+                return null;
+            }
+            if (result == null || result.needParse() || result.isUseParse()) {
+                SpiderDebug.log("B6", "[B6] speed flag=%s resolve need-parse elapsed=%dms", name, elapsed);
+                return null;
+            }
+            Target target = Target.parse(result.getRealUrl());
+            if (target == null) return null;
+            Map<String, String> headers = new HashMap<>(target.headers);
+            if (result.getHeader() != null) headers.putAll(result.getHeader());
+            target = new Target(target.url, headers);
+            if (CACHE.size() > 64) CACHE.clear();
+            CACHE.put(key, new Cached(target, System.currentTimeMillis()));
+            SpiderDebug.log("B6", "[B6] speed flag=%s resolved elapsed=%dms", name, elapsed);
+            return target;
+        } catch (Throwable e) {
+            SpiderDebug.log("B6", "[B6] speed flag=%s resolve fail reason=%s", name, e.getClass().getSimpleName());
+            return null;
+        } finally {
+            if (acquired) RESOLVE_PERMITS.release();
         }
     }
 

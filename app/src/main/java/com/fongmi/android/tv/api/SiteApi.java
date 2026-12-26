@@ -176,15 +176,32 @@ public class SiteApi {
 
     @NonNull
     public static Result playerContent(@NonNull String key, @NonNull String flag, @NonNull String id) throws Exception {
-        SpiderDebug.log("player", "key=%s,flag=%s,id=%s", key, flag, id);
+        return playerContent(key, flag, id, false);
+    }
+
+    /**
+     * 线路测速专用解析：与正常播放走同一条 playerContent 链路（爬虫内
+     * 解析出真实直链，如 TeGou 的 parse_api、DuBoKu 的播放页解析），但
+     * 不 Source.stop()、不启动磁力/YouTube 等重型 extractor，避免打扰
+     * 当前播放；非 http(s) 结果原样返回由测速判失败。结果仍 needParse
+     * （要 WebView 嗅探/解析接口）时测速直接标 —，不在后台嗅探。
+     */
+    @NonNull
+    public static Result playerContentForSpeed(@NonNull String key, @NonNull String flag, @NonNull String id) throws Exception {
+        return playerContent(key, flag, id, true);
+    }
+
+    @NonNull
+    private static Result playerContent(@NonNull String key, @NonNull String flag, @NonNull String id, boolean forSpeed) throws Exception {
+        SpiderDebug.log("player", "key=%s,flag=%s,id=%s%s", key, flag, id, forSpeed ? " (speed)" : "");
         Site site = VodConfig.get().getSite(key);
-        Source.get().stop();
+        if (!forSpeed) Source.get().stop();
         if (site.getType() == 3) {
             String playerContent = site.recent().spider().playerContent(flag, id, VodConfig.get().getFlags());
             SpiderDebug.log("player", playerContent);
             Result result = Result.fromJson(playerContent);
             if (result.getFlag().isEmpty()) result.setFlag(flag);
-            result.setUrl(Source.get().fetch(result));
+            result.setUrl(fetch(result, forSpeed));
             result.setHeader(site.getHeader());
             result.setKey(key);
             return result;
@@ -196,7 +213,7 @@ public class SiteApi {
             SpiderDebug.log("player", playerContent);
             Result result = Result.fromJson(playerContent);
             if (result.getFlag().isEmpty()) result.setFlag(flag);
-            result.setUrl(Source.get().fetch(result));
+            result.setUrl(fetch(result, forSpeed));
             result.setHeader(site.getHeader());
             result.setKey(key);
             return result;
@@ -206,7 +223,7 @@ public class SiteApi {
             result.setKey(key);
             result.setParse(0);
             result.setFlag(flag);
-            result.setUrl(Source.get().fetch(result));
+            result.setUrl(fetch(result, forSpeed));
             SpiderDebug.log("player", result.toString());
             return result;
         } else {
@@ -217,10 +234,17 @@ public class SiteApi {
             result.setHeader(site.getHeader());
             result.setPlayUrl(site.getPlayUrl());
             result.setParse(Sniffer.isVideoFormat(id) && result.getPlayUrl().isEmpty() ? 0 : 1);
-            result.setUrl(Source.get().fetch(result));
+            result.setUrl(fetch(result, forSpeed));
             SpiderDebug.log("player", result.toString());
             return result;
         }
+    }
+
+    /** 测速时只对 http(s) 地址做 extractor fetch（Video 嗅探标记等），磁力/推送等重型提取跳过。 */
+    private static String fetch(Result result, boolean forSpeed) throws Exception {
+        String url = result.getUrl().v();
+        if (forSpeed && !url.startsWith("http://") && !url.startsWith("https://")) return url;
+        return Source.get().fetch(result);
     }
 
     @NonNull
