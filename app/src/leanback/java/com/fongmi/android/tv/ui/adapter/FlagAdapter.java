@@ -18,6 +18,7 @@ public class FlagAdapter extends RecyclerView.Adapter<FlagAdapter.ViewHolder> {
     private final OnClickListener mListener;
     private final List<Flag> mItems;
     private int nextFocusDown;
+    private Flag sorting;
 
     public FlagAdapter(OnClickListener listener) {
         mListener = listener;
@@ -49,6 +50,12 @@ public class FlagAdapter extends RecyclerView.Adapter<FlagAdapter.ViewHolder> {
         return 0;
     }
 
+    /** 自定义排序模式中被移动的线路（显示 ↕ 标记），null 退出。 */
+    public void setSorting(Flag sorting) {
+        this.sorting = sorting;
+        notifyDataSetChanged();
+    }
+
     public void setNextFocusDown(int nextFocusDown) {
         this.nextFocusDown = nextFocusDown;
         notifyDataSetChanged();
@@ -69,15 +76,21 @@ public class FlagAdapter extends RecyclerView.Adapter<FlagAdapter.ViewHolder> {
     public void onBindViewHolder(@NonNull ViewHolder holder, int position) {
         Flag item = mItems.get(position);
         String speed = item.getSpeedText();
-        holder.binding.text.setText(speed.isEmpty() ? item.getShow() : item.getShow() + " " + speed);
+        String label = speed.isEmpty() ? item.getShow() : item.getShow() + " " + speed;
+        holder.binding.text.setText(item == sorting ? "↕ " + label : label);
         holder.binding.text.setSelected(item.isSelected());
         holder.binding.text.setNextFocusDownId(nextFocusDown);
         holder.binding.getRoot().setOnClickListener(v -> mListener.onItemClick(item));
+        holder.binding.getRoot().setOnLongClickListener(v -> mListener.onItemLongClick(item));
     }
 
     public interface OnClickListener {
 
         void onItemClick(Flag item);
+
+        default boolean onItemLongClick(Flag item) {
+            return false;
+        }
     }
 
     public static class ViewHolder extends RecyclerView.ViewHolder {

@@ -123,6 +123,7 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
     private Runnable mR3;
     private Runnable mR4;
     private History mHistory;
+    private Flag mSortingFlag;
     private boolean fullscreen;
     private boolean useParse;
 
@@ -327,7 +328,7 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
         mBinding.flag.addOnChildViewHolderSelectedListener(new OnChildViewHolderSelectedListener() {
             @Override
             public void onChildViewHolderSelected(@NonNull RecyclerView parent, @Nullable RecyclerView.ViewHolder child, int position, int subposition) {
-                if (mFlagAdapter.getItemCount() > 0) onItemClick(mFlagAdapter.get(position));
+                if (mSortingFlag == null && mFlagAdapter.getItemCount() > 0) onItemClick(mFlagAdapter.get(position));
             }
         });
         mBinding.episode.addOnChildViewHolderSelectedListener(new OnChildViewHolderSelectedListener() {
@@ -774,7 +775,51 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
 
     @Override
     public void onItemClick(Flag item) {
+        if (mSortingFlag != null) return;
         mVod.selectFlag(item);
+    }
+
+    @Override
+    public boolean onItemLongClick(Flag item) {
+        if (mFlagAdapter.getItemCount() < 2) return false;
+        mSortingFlag = item;
+        mFlagAdapter.setSorting(item);
+        mBinding.flag.setSelectedPosition(mFlagAdapter.indexOf(item));
+        Notify.show(R.string.detail_flag_order_hint);
+        return true;
+    }
+
+    private void exitFlagSorting() {
+        mVod.saveFlagOrder();
+        mSortingFlag = null;
+        mFlagAdapter.setSorting(null);
+        Notify.show(R.string.detail_flag_order_saved);
+    }
+
+    /** 排序模式按键：上下/左右移动，确认/返回保存退出。返回 true 已消费。 */
+    private boolean onFlagSortingKey(KeyEvent event) {
+        if (mSortingFlag == null) return false;
+        if (event.getAction() != KeyEvent.ACTION_DOWN) return true;
+        switch (event.getKeyCode()) {
+            case KeyEvent.KEYCODE_DPAD_LEFT:
+            case KeyEvent.KEYCODE_DPAD_UP:
+                mVod.moveFlag(mSortingFlag, -1);
+                mBinding.flag.setSelectedPosition(mFlagAdapter.indexOf(mSortingFlag));
+                return true;
+            case KeyEvent.KEYCODE_DPAD_RIGHT:
+            case KeyEvent.KEYCODE_DPAD_DOWN:
+                mVod.moveFlag(mSortingFlag, 1);
+                mBinding.flag.setSelectedPosition(mFlagAdapter.indexOf(mSortingFlag));
+                return true;
+            case KeyEvent.KEYCODE_DPAD_CENTER:
+            case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_NUMPAD_ENTER:
+            case KeyEvent.KEYCODE_BACK:
+                exitFlagSorting();
+                return true;
+            default:
+                return true;
+        }
     }
 
     private void setEpisodeAdapter(List<Episode> items) {
@@ -1376,6 +1421,7 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (onFlagSortingKey(event)) return true;
         if (isFullscreen() && KeyUtil.isMenuKey(event)) onToggle();
         if (isVisible(mBinding.control.getRoot())) setR1Callback();
         if (isVisible(mBinding.control.getRoot())) mFocus2 = getCurrentFocus();

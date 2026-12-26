@@ -50,6 +50,8 @@
     <string name="play_config">配置</string>
     <string name="play_change">换源</string>
     <string name="detail_sort_speed">按速度排序</string>
+    <string name="detail_flag_order_hint">长按线路后用方向键移动，确认保存顺序</string>
+    <string name="detail_flag_order_saved">已保存该站点线路顺序</string>
     <string name="play_invert">反转</string>
     <string name="play_across">跨类</string>
     <string name="play_reverse">倒序</string>

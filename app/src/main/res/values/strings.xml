@@ -50,6 +50,8 @@
     <string name="play_config">Config</string>
     <string name="play_change">Change</string>
     <string name="detail_sort_speed">Sort by speed</string>
+    <string name="detail_flag_order_hint">Long-press a line, move with D-pad, OK to save order</string>
+    <string name="detail_flag_order_saved">Line order saved for this site</string>
     <string name="play_invert">Invert</string>
     <string name="play_across">Across</string>
     <string name="play_reverse">Reverse</string>

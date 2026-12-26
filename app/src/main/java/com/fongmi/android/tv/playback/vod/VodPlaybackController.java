@@ -37,6 +37,8 @@ public class VodPlaybackController {
     private History lastHistory;
     private int lineGeneration;
     private int pendingSpeed;
+    /** 当前显示是否已按速度排（手动临时/自动）：补线路时不回滚到自定义顺序。 */
+    private boolean speedSorted;
 
     public VodPlaybackController(VodPlaybackHost host, VodDataSource dataSource, VodPlaybackState state) {
         this.host = host;
@@ -219,9 +221,11 @@ public class VodPlaybackController {
         if (state.hasFlags()) {
             Flag activated = state.getFlag();
             for (Flag item : items) mergeFlag(activated, item);
+            if (!speedSorted) FlagOrder.apply(host.getVodKey(), state.getFlags());
             host.renderFlags(state.getFlags());
         } else {
             state.setFlags(items);
+            if (!speedSorted) FlagOrder.apply(host.getVodKey(), state.getFlags());
             host.renderFlags(state.getFlags());
         }
         for (Flag flag : state.getFlags()) if (flag.getSpeed() < 0) testSpeed(lineGeneration, flag);
@@ -448,6 +452,7 @@ public class VodPlaybackController {
             }
         }
         if (added.isEmpty()) return;
+        if (!speedSorted && !PlayerSetting.isAutoSortSpeed()) FlagOrder.apply(host.getVodKey(), state.getFlags());
         SpiderDebug.log("B6", "[B6] progressive appended total=%d", state.getFlags().size());
         host.renderFlags(state.getFlags());
         for (Flag flag : added) testSpeed(gen, flag);
@@ -469,9 +474,41 @@ public class VodPlaybackController {
         if (PlayerSetting.isAutoSortSpeed()) sortFlagsBySpeed(reason);
     }
 
-    /** 详情页「按速度排序」按钮手动触发。 */
+    /** 详情页「按速度排序」按钮手动触发：临时按速度排，不覆盖保存的自定义顺序。 */
     public void sortBySpeed() {
         sortFlagsBySpeed("manual");
+    }
+
+    /**
+     * 自定义排序模式移动一条线路（TV 上下/左右键）：立即重排显示，
+     * 不切换播放线路；保存由 {@link #saveFlagOrder()} 在确认时做。
+     */
+    public void moveFlag(Flag item, int delta) {
+        if (!state.hasFlags()) return;
+        List<Flag> flags = state.getFlags();
+        int from = flags.indexOf(item);
+        int to = from + delta;
+        if (from < 0 || to < 0 || to >= flags.size()) return;
+        flags.remove(from);
+        flags.add(to, item);
+        speedSorted = false;
+        host.renderFlagsSorted(flags, item);
+    }
+
+    /** 手机拖拽后同步新顺序并保存（按站点记）。 */
+    public void applyFlagOrder(List<Flag> ordered) {
+        if (!state.hasFlags() || ordered == null || ordered.isEmpty()) return;
+        List<Flag> flags = state.getFlags();
+        flags.clear();
+        flags.addAll(ordered);
+        speedSorted = false;
+        saveFlagOrder();
+        host.renderFlagsSorted(flags, state.getFlag());
+    }
+
+    /** 保存当前显示顺序为该站点的自定义线路顺序。 */
+    public void saveFlagOrder() {
+        if (state.hasFlags()) FlagOrder.save(host.getVodKey(), state.getFlags());
     }
 
     /**
@@ -480,6 +517,7 @@ public class VodPlaybackController {
      */
     private void sortFlagsBySpeed(String reason) {
         if (!state.hasFlags() || state.getFlags().size() < 2) return;
+        speedSorted = true;
         List<Flag> before = new ArrayList<>(state.getFlags());
         state.getFlags().sort(Comparator.comparingDouble((Flag flag) -> flag.getSpeed() > 0 ? flag.getSpeed() : -1).reversed());
         if (before.equals(state.getFlags())) {
@@ -499,6 +537,8 @@ public class VodPlaybackController {
         item.checkPic(host.getVodPic());
         item.checkName(host.getVodName());
         List<Flag> flags = item.getFlags();
+        speedSorted = false;
+        FlagOrder.apply(host.getVodKey(), flags);
         state.setFlags(flags);
         History history = historyPolicy.findOrCreate(host.getHistoryKey(), host.getVodMark(), item);
         state.setHistory(history);
