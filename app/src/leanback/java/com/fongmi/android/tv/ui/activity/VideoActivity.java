@@ -296,6 +296,7 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
         mBinding.keep.setOnClickListener(view -> onKeep());
         mBinding.video.setOnClickListener(view -> onVideo());
         mBinding.change.setOnClickListener(view -> onChange());
+        mBinding.sort.setOnClickListener(view -> mVod.sortBySpeed());
         mBinding.content.setOnClickListener(view -> onContent());
         mBinding.control.action.text.setOnClickListener(this::onTrack);
         mBinding.control.action.audio.setOnClickListener(this::onTrack);
@@ -583,6 +584,20 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
     public void renderFlags(List<Flag> items) {
         mBinding.flag.setVisibility(items.isEmpty() ? View.GONE : View.VISIBLE);
         mFlagAdapter.addAll(items);
+    }
+
+    @Override
+    public void renderFlagSpeed() {
+        notifyItemChanged(mBinding.flag, mFlagAdapter);
+    }
+
+    @Override
+    public void renderFlagsSorted(List<Flag> items, Flag selected) {
+        boolean focused = mBinding.flag.hasFocus();
+        mFlagAdapter.addAll(items);
+        // 焦点在行内时不 setSelectedPosition，避免抢焦点；选中高亮靠 Flag.selected 绑定。
+        if (!focused) mBinding.flag.setSelectedPosition(mFlagAdapter.indexOf(selected));
+        notifyItemChanged(mBinding.flag, mFlagAdapter);
     }
 
     @Override
@@ -1469,6 +1484,7 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
 
     @Override
     protected void onDestroy() {
+        if (mVod != null) mVod.destroy();
         mClock.release();
         saveHistory(true);
         DanmakuApi.cancel();

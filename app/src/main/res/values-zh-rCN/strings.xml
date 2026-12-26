@@ -49,6 +49,7 @@
     <string name="play_scale">原始</string>
     <string name="play_config">配置</string>
     <string name="play_change">换源</string>
+    <string name="detail_sort_speed">按速度排序</string>
     <string name="play_invert">反转</string>
     <string name="play_across">跨类</string>
     <string name="play_reverse">倒序</string>
@@ -315,6 +316,7 @@
     <string name="player_aac_track">AAC优先</string>
     <string name="player_adblock">智能去广</string>
     <string name="player_adblock_toast">去广提示</string>
+    <string name="player_auto_sort_speed">自动按速度排序</string>
     <string name="player_osd">屏显设置</string>
     <string name="osd_title">标题</string>
     <string name="osd_size">分辨率</string>

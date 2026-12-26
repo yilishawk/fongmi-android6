@@ -3,6 +3,7 @@ package com.fongmi.android.tv.playback.vod;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaMetadata;
 
+import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.api.config.VodConfig;
 import com.fongmi.android.tv.bean.Episode;
 import com.fongmi.android.tv.bean.Flag;
@@ -12,8 +13,12 @@ import com.fongmi.android.tv.bean.Parse;
 import com.fongmi.android.tv.bean.Result;
 import com.fongmi.android.tv.bean.Vod;
 import com.fongmi.android.tv.playback.PlaybackResult;
+import com.fongmi.android.tv.setting.PlayerSetting;
+import com.github.catvod.crawler.SpiderDebug;
 
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 
 public class VodPlaybackController {
@@ -27,7 +32,11 @@ public class VodPlaybackController {
     private final VodHistoryPolicy historyPolicy;
     private final VodFallbackPolicy fallbackPolicy;
     private final VodPreloader preloader;
+    private final ProgressiveLines progressive;
+    private final LineSpeedTester speedTester;
     private History lastHistory;
+    private int lineGeneration;
+    private int pendingSpeed;
 
     public VodPlaybackController(VodPlaybackHost host, VodDataSource dataSource, VodPlaybackState state) {
         this.host = host;
@@ -36,9 +45,17 @@ public class VodPlaybackController {
         this.historyPolicy = new VodHistoryPolicy();
         this.fallbackPolicy = new VodFallbackPolicy(this, state, host, dataSource);
         this.preloader = new VodPreloader(host, dataSource, state);
+        this.progressive = new ProgressiveLines();
+        this.speedTester = new LineSpeedTester();
+    }
+
+    /** 页面销毁：停补线路轮询与测速，不再回调。 */
+    public void destroy() {
+        stopLineEnhancements();
     }
 
     public void reset() {
+        stopLineEnhancements();
         preloader.clear();
         state.reset();
     }
@@ -57,6 +74,7 @@ public class VodPlaybackController {
     }
 
     public void requestDetail() {
+        stopLineEnhancements();
         String key = host.getVodKey();
         String id = host.getVodId();
         state.setDetailRequest(key, id);
@@ -206,6 +224,7 @@ public class VodPlaybackController {
             state.setFlags(items);
             host.renderFlags(state.getFlags());
         }
+        for (Flag flag : state.getFlags()) if (flag.getSpeed() < 0) testSpeed(lineGeneration, flag);
     }
 
     public void selectSource(Vod item) {
@@ -377,6 +396,103 @@ public class VodPlaybackController {
         History history = applyDetail(item);
         if (state.hasFlags()) restoreDetail(activeRequest, history);
         else fallbackPolicy.emptyFlag();
+        startLineEnhancements(item);
+    }
+
+    /**
+     * 详情二次刷新补线路 + 线路测速：详情显示后启动，不阻塞播放。
+     * 有 b6_progressive token 才轮询补组；测速对每组都跑。
+     * 换片（requestDetail/reset）即停，旧回调靠代次校验丢弃。
+     */
+    private void startLineEnhancements(Vod item) {
+        stopLineEnhancements();
+        int gen = lineGeneration;
+        for (Flag flag : new ArrayList<>(state.getFlags())) testSpeed(gen, flag);
+        String token = item.getB6Progressive();
+        if (!token.isEmpty()) {
+            progressive.start(host.getVodKey(), token, new ProgressiveLines.Callback() {
+                @Override
+                public void onNewFlags(List<Flag> flags) {
+                    App.post(() -> {
+                        if (gen == lineGeneration) appendProgressiveFlags(gen, flags);
+                    });
+                }
+
+                @Override
+                public void onDone(String reason) {
+                    App.post(() -> {
+                        if (gen == lineGeneration) maybeAutoSort("progressive-" + reason);
+                    });
+                }
+            });
+        }
+    }
+
+    private void stopLineEnhancements() {
+        lineGeneration++;
+        pendingSpeed = 0;
+        progressive.stop();
+        speedTester.cancel();
+    }
+
+    private void appendProgressiveFlags(int gen, List<Flag> items) {
+        List<Flag> added = new ArrayList<>();
+        for (Flag item : items) {
+            Flag target = findFlag(item);
+            if (target == null) {
+                state.getFlags().add(item);
+                added.add(item);
+            } else {
+                target.mergeEpisodes(item.getEpisodes(), state.getHistory() != null && state.getHistory().isRevSort());
+                if (target.equals(state.getFlag())) host.renderEpisodes(target.getEpisodes());
+            }
+        }
+        if (added.isEmpty()) return;
+        SpiderDebug.log("B6", "[B6] progressive appended total=%d", state.getFlags().size());
+        host.renderFlags(state.getFlags());
+        for (Flag flag : added) testSpeed(gen, flag);
+        maybeAutoSort("progressive-append");
+    }
+
+    private void testSpeed(int gen, Flag flag) {
+        pendingSpeed++;
+        speedTester.test(flag, speed -> App.post(() -> {
+            if (gen != lineGeneration) return;
+            flag.setSpeed(speed);
+            pendingSpeed = Math.max(0, pendingSpeed - 1);
+            host.renderFlagSpeed();
+            if (pendingSpeed == 0) maybeAutoSort("speed-done");
+        }));
+    }
+
+    private void maybeAutoSort(String reason) {
+        if (PlayerSetting.isAutoSortSpeed()) sortFlagsBySpeed(reason);
+    }
+
+    /** 详情页「按速度排序」按钮手动触发。 */
+    public void sortBySpeed() {
+        sortFlagsBySpeed("manual");
+    }
+
+    /**
+     * 按测速降序排线路组（未测/失败垫底，同速保持原序）。
+     * 只重排列表，不打断播放，当前选中组保持不变。
+     */
+    private void sortFlagsBySpeed(String reason) {
+        if (!state.hasFlags() || state.getFlags().size() < 2) return;
+        List<Flag> before = new ArrayList<>(state.getFlags());
+        state.getFlags().sort(Comparator.comparingDouble((Flag flag) -> flag.getSpeed() > 0 ? flag.getSpeed() : -1).reversed());
+        if (before.equals(state.getFlags())) {
+            SpiderDebug.log("B6", "[B6] speed sort reason=%s unchanged", reason);
+            return;
+        }
+        StringBuilder order = new StringBuilder();
+        for (Flag flag : state.getFlags()) {
+            if (order.length() > 0) order.append(" > ");
+            order.append(flag.getFlag()).append('(').append(flag.getSpeedText().isEmpty() ? "?" : flag.getSpeedText()).append(')');
+        }
+        SpiderDebug.log("B6", "[B6] speed sort reason=%s order=%s", reason, order);
+        host.renderFlagsSorted(state.getFlags(), state.getFlag());
     }
 
     private History applyDetail(Vod item) {

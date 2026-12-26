@@ -68,6 +68,8 @@ public class Vod implements Parcelable, Diffable<Vod> {
     private String vodPlayUrl;
     @SerializedName("vod_tag")
     private String vodTag;
+    @SerializedName("b6_progressive")
+    private String b6Progressive;
     @SerializedName("action")
     private String action;
     @SerializedName("cate")
@@ -110,6 +112,7 @@ public class Vod implements Parcelable, Diffable<Vod> {
         this.style = in.readParcelable(Style.class.getClassLoader());
         this.vodFlags = in.createTypedArrayList(Flag.CREATOR);
         this.site = in.readParcelable(Site.class.getClassLoader());
+        this.b6Progressive = in.readString();
     }
 
     public static Vod objectFrom(String str) {
@@ -201,6 +204,11 @@ public class Vod implements Parcelable, Diffable<Vod> {
 
     public void setPlayUrl(String vodPlayUrl) {
         this.vodPlayUrl = vodPlayUrl;
+    }
+
+    /** 详情二次刷新 token：非空表示还有线路组后台加载中，壳子轮询爬虫 progressiveLines 补齐。 */
+    public String getB6Progressive() {
+        return TextUtils.isEmpty(b6Progressive) ? "" : b6Progressive;
     }
 
     public String getTag() {
@@ -357,6 +365,7 @@ public class Vod implements Parcelable, Diffable<Vod> {
         dest.writeParcelable(this.style, flags);
         dest.writeTypedList(this.vodFlags);
         dest.writeParcelable(this.site, flags);
+        dest.writeString(this.b6Progressive);
     }
 
     @Override

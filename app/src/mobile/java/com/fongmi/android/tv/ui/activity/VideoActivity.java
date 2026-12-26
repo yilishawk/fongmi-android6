@@ -323,6 +323,7 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
         mBinding.actor.setOnClickListener(view -> onActor());
         mBinding.content.setOnClickListener(view -> onContent());
         mBinding.reverse.setOnClickListener(view -> onReverse());
+        mBinding.sort.setOnClickListener(view -> mVod.sortBySpeed());
         mBinding.director.setOnClickListener(view -> onDirector());
         mBinding.name.setOnLongClickListener(view -> onChange());
         mBinding.content.setOnLongClickListener(view -> onCopy());
@@ -633,6 +634,17 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
     @Override
     public void renderEpisodes(List<Episode> items) {
         setEpisodeAdapter(items);
+    }
+
+    @Override
+    public void renderFlagSpeed() {
+        notifyItemChanged(mBinding.flag, mFlagAdapter);
+    }
+
+    @Override
+    public void renderFlagsSorted(List<Flag> items, Flag selected) {
+        mFlagAdapter.addAll(items);
+        scrollToPosition(mBinding.flag, mFlagAdapter.getPosition());
     }
 
     @Override
@@ -1691,6 +1703,7 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
 
     @Override
     protected void onDestroy() {
+        if (mVod != null) mVod.destroy();
         mClock.release();
         saveHistory(true);
         Timer.get().reset();

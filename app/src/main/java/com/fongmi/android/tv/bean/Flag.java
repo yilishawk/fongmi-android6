@@ -37,6 +37,8 @@ public class Flag implements Parcelable, Diffable<Flag> {
 
     private boolean selected;
     private int position;
+    /** 线路测速 bytes/sec：-1 未测，0 失败/超时，>0 实测。不入 Parcel，详情页现测。 */
+    private transient double speed = -1;
 
     public Flag() {
         this.position = -1;
@@ -114,6 +116,22 @@ public class Flag implements Parcelable, Diffable<Flag> {
 
     public int getPosition() {
         return position;
+    }
+
+    public double getSpeed() {
+        return speed;
+    }
+
+    public void setSpeed(double speed) {
+        this.speed = speed;
+    }
+
+    /** 线路名旁的速度文案：未测为空，失败为 —，实测如 2.3MB/s。 */
+    public String getSpeedText() {
+        if (speed < 0) return "";
+        if (speed == 0) return "—";
+        if (speed >= 1048576) return String.format(Locale.US, "%.1fMB/s", speed / 1048576.0);
+        return String.format(Locale.US, "%.0fKB/s", speed / 1024.0);
     }
 
     public void setPosition(int position) {
