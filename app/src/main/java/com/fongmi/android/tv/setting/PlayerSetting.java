@@ -131,7 +131,16 @@ public class PlayerSetting {
     public static boolean isOsdSpeed() { return Prefers.getBoolean("osd_speed"); }
     public static void putOsdSpeed(boolean v) { Prefers.put("osd_speed", v); }
 
-    /** 详情页测速完成后自动按速度降序排线路组，默认关。 */
+    /** 详情页线路测速开关，默认开；关时不测速、不显示速度。 */
+    public static boolean isLineSpeedTest() {
+        return Prefers.getBoolean("line_speed_test", true);
+    }
+
+    public static void putLineSpeedTest(boolean test) {
+        Prefers.put("line_speed_test", test);
+    }
+
+    /** 详情页测速完成后自动按速度降序排线路组，默认关；仅测速开启时生效。 */
     public static boolean isAutoSortSpeed() {
         return Prefers.getBoolean("auto_sort_speed");
     }

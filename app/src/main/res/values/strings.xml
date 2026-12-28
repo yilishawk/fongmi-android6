@@ -49,7 +49,6 @@
     <string name="play_scale">Default</string>
     <string name="play_config">Config</string>
     <string name="play_change">Change</string>
-    <string name="detail_sort_speed">Sort by speed</string>
     <string name="detail_flag_order_hint">Long-press a line, move with D-pad, OK to save order</string>
     <string name="detail_flag_order_saved">Line order saved for this site</string>
     <string name="play_invert">Invert</string>
@@ -320,6 +319,7 @@
     <string name="player_adblock">Remove ads</string>
     <string name="player_adblock_toast">Ad removal notice</string>
     <string name="player_auto_sort_speed">Auto sort lines by speed</string>
+    <string name="player_line_speed_test">Line speed test</string>
     <string name="player_osd">On-screen display</string>
     <string name="osd_title">Title</string>
     <string name="osd_size">Resolution</string>
