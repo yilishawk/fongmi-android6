@@ -58,11 +58,16 @@ public class VodActivity extends BaseActivity implements TypeAdapter.OnClickList
     }
 
     public static void start(Activity activity, String key, Result result, String typeId) {
+        start(activity, key, result, typeId, false);
+    }
+
+    public static void start(Activity activity, String key, Result result, String typeId, boolean openFilter) {
         if (result == null || result.getTypes().isEmpty()) return;
         Intent intent = new Intent(activity, VodActivity.class);
         intent.putExtra("key", key);
         intent.putExtra("result", result);
         intent.putExtra("typeId", typeId);
+        intent.putExtra("openFilter", openFilter);
         activity.startActivity(intent);
     }
 
@@ -184,8 +189,9 @@ public class VodActivity extends BaseActivity implements TypeAdapter.OnClickList
         mBinding.pager.setAdapter(new PageAdapter(getSupportFragmentManager()));
     }
 
-    // 从合并首页按 OK 进入时落到当时停留的分类，而不是默认第一个；
-    // 无 typeId（收藏夹/切爬虫等入口）保持原行为落第一个。
+    // 从合并首页按 OK 进入时落到当时停留的分类，而不是默认第一个，
+    // 并直接呼出该分类的筛选（一次 OK）；无 typeId（收藏夹/切爬虫等入口）
+    // 保持原行为落第一个且不开筛选。
     private void setInitialType() {
         String typeId = getIntent().getStringExtra("typeId");
         if (TextUtils.isEmpty(typeId)) return;
@@ -193,10 +199,20 @@ public class VodActivity extends BaseActivity implements TypeAdapter.OnClickList
         for (int i = 0; i < getResult().getTypes().size(); i++) {
             if (typeId.equals(getResult().getTypes().get(i).getTypeId())) { index = i; break; }
         }
-        if (index == 0) return;
-        mBinding.pager.setCurrentItem(index, false);
-        mBinding.recycler.setSelectedPosition(index);
-        mBinding.recycler.requestFocus();
+        if (index != 0) {
+            mBinding.pager.setCurrentItem(index, false);
+            mBinding.recycler.setSelectedPosition(index);
+            mBinding.recycler.requestFocus();
+        }
+        if (getIntent().getBooleanExtra("openFilter", false)) {
+            // 等 ViewPager 完成布局、当前页 Fragment 初始化后再开筛选，
+            // 否则 toggleFilter 会因子 Fragment 未就绪被吞掉。
+            int target = index;
+            App.post(() -> {
+                if (isFinishing() || mBinding.pager.getCurrentItem() != target) return;
+                if (!isFilterVisible()) updateFilter();
+            }, 150);
+        }
     }
 
     private void onChildSelected(@Nullable RecyclerView.ViewHolder child) {
