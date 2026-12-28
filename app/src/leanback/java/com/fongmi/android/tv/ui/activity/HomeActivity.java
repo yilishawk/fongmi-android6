@@ -686,7 +686,7 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
     @Override
     public void onItemClick(Class item) {
         if (isHomeTab(item)) showDialog();
-        else if (mHomeResult != null && !mHomeResult.getTypes().isEmpty()) VodActivity.start(this, getHome().getKey(), mHomeResult, item.getTypeId());
+        else if (mHomeResult != null && !mHomeResult.getTypes().isEmpty()) VodActivity.start(this, getHome().getKey(), mHomeResult, item.getTypeId(), true);
     }
 
     @Override
