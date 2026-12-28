@@ -1,5 +1,7 @@
 package com.fongmi.android.tv.ui.dialog;
 
+import android.text.TextUtils;
+
 import androidx.appcompat.app.AlertDialog;
 import androidx.fragment.app.FragmentActivity;
 import androidx.viewbinding.ViewBinding;
@@ -17,6 +19,8 @@ public class UpdateDialog extends BaseAlertDialog {
     private UpdateListener listener;
     private String title;
     private String desc;
+    private String confirmText;
+    private String testText;
 
     public static UpdateDialog create() {
         return new UpdateDialog();
@@ -29,6 +33,17 @@ public class UpdateDialog extends BaseAlertDialog {
 
     public UpdateDialog desc(String desc) {
         this.desc = desc;
+        return this;
+    }
+
+    public UpdateDialog confirmText(String confirmText) {
+        this.confirmText = confirmText;
+        return this;
+    }
+
+    /** 非空时多显示一个「测试包」按钮（测试渠道选择）。 */
+    public UpdateDialog testText(String testText) {
+        this.testText = testText;
         return this;
     }
 
@@ -49,7 +64,12 @@ public class UpdateDialog extends BaseAlertDialog {
 
     @Override
     protected MaterialAlertDialogBuilder getBuilder() {
-        return builder().setTitle(title).setView(getBinding().getRoot()).setPositiveButton(R.string.update_confirm, null).setNegativeButton(R.string.dialog_negative, null).setCancelable(false);
+        MaterialAlertDialogBuilder builder = builder().setTitle(title).setView(getBinding().getRoot())
+                .setPositiveButton(R.string.update_confirm, null)
+                .setNegativeButton(R.string.dialog_negative, null).setCancelable(false);
+        if (!TextUtils.isEmpty(confirmText)) builder.setPositiveButton(confirmText, null);
+        if (!TextUtils.isEmpty(testText)) builder.setNeutralButton(testText, null);
+        return builder;
     }
 
     @Override
@@ -63,6 +83,7 @@ public class UpdateDialog extends BaseAlertDialog {
         AlertDialog dialog = (AlertDialog) getDialog();
         if (dialog != null) dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(view -> listener.onCancel(view));
         if (dialog != null) dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> listener.onConfirm(view));
+        if (dialog != null && dialog.getButton(AlertDialog.BUTTON_NEUTRAL) != null) dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view -> listener.onTest(view));
     }
 
     public void setProgress(int progress) {

@@ -401,6 +401,10 @@
     <string name="update_latest_detail">已是最新版本：%1$s (%2$d)</string>
     <string name="update_confirm">更新</string>
     <string name="update_install_unavailable">系統沒有可用的安裝元件，請手動安裝。</string>
+    <string name="update_formal">正式版</string>
+    <string name="update_test">測試包</string>
+    <string name="update_choose">選擇要安裝的包。目前 %1$s (%2$d)。同號可覆蓋安裝；正式版號更高時可從測試包切回。</string>
+    <string name="update_downgrade">該包版本 (%1$d) 低於目前已裝版本 (%2$d)，無法覆蓋安裝。</string>
     <string name="update_failed">更新檢查失敗</string>
 
     <!-- Crash -->

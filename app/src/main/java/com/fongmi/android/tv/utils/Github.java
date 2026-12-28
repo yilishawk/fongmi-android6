@@ -12,6 +12,10 @@ public class Github {
     // 其中 <suffix> 由 -PcoexistSuffix 推导（.b6 -> -b6），Updater 按包名后缀算出。
     public static final String URL = "https://github.com/yilishawk/fongmi-android6/releases/latest/download";
 
+    // 测试渠道：手动检查更新时列出最新正式版 + 最新测试包（pre-release）供选择。
+    // releases/latest 只解析正式版，拿不到测试包，所以走 Releases API 列表。
+    public static final String RELEASES_API = "https://api.github.com/repos/yilishawk/fongmi-android6/releases?per_page=20";
+
     private static String getUrl(String name) {
         return URL + "/" + name;
     }

@@ -401,6 +401,10 @@
     <string name="update_latest_detail">Already up to date: %1$s (%2$d)</string>
     <string name="update_confirm">Update</string>
     <string name="update_install_unavailable">No system component can install this package. Please install it manually.</string>
+    <string name="update_formal">Formal</string>
+    <string name="update_test">Test build</string>
+    <string name="update_choose">Choose a build to install. Current %1$s (%2$d). Same code overwrites; a higher formal code switches back from a test build.</string>
+    <string name="update_downgrade">This build (%1$d) is older than the installed one (%2$d) and cannot be installed over it.</string>
     <string name="update_failed">Update check failed</string>
 
     <!-- Crash -->
