@@ -250,7 +250,7 @@ public class SettingFragment extends BaseFragment implements ConfigListener, Sit
     }
 
     private void onVodHome(View view) {
-        SiteDialog.create().search().change().show(this);
+        SiteDialog.create().search().change().hide().show(this);
     }
 
     private void onLiveHome(View view) {

@@ -50,9 +50,23 @@
             android:focusable="true"
             android:focusableInTouchMode="true"
             android:nextFocusUp="@id/search"
-            android:nextFocusDown="@id/select"
+            android:nextFocusDown="@id/hide"
             android:padding="8dp"
             android:src="@drawable/ic_site_change"
+            app:tint="@color/white" />
+
+        <androidx.appcompat.widget.AppCompatImageView
+            android:id="@+id/hide"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_marginTop="16dp"
+            android:background="@drawable/selector_chip_round"
+            android:focusable="true"
+            android:focusableInTouchMode="true"
+            android:nextFocusUp="@id/change"
+            android:nextFocusDown="@id/select"
+            android:padding="8dp"
+            android:src="@drawable/ic_osd_eye"
             app:tint="@color/white" />
 
         <androidx.appcompat.widget.AppCompatImageView
@@ -63,7 +77,7 @@
             android:background="@drawable/selector_chip_round"
             android:focusable="true"
             android:focusableInTouchMode="true"
-            android:nextFocusUp="@id/change"
+            android:nextFocusUp="@id/hide"
             android:nextFocusDown="@id/cancel"
             android:padding="8dp"
             android:src="@drawable/ic_site_select" />

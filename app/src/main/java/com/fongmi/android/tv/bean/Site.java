@@ -19,6 +19,7 @@ import com.fongmi.android.tv.gson.HeaderAdapter;
 import com.fongmi.android.tv.utils.UrlUtil;
 import com.github.catvod.crawler.Spider;
 import com.github.catvod.net.OkHttp;
+import com.github.catvod.utils.Prefers;
 import com.github.catvod.utils.Trans;
 import com.google.gson.JsonElement;
 import com.google.gson.annotations.JsonAdapter;
@@ -270,12 +271,27 @@ public class Site implements Parcelable {
         return getHide() == 1;
     }
 
+    // App 内手动隐藏（设置站点弹窗切换），按站点 key 持久化，与订阅配置 hide 独立：
+    // 配置更新不会冲掉，恢复显示也在设置里。隐藏后站点列表不显示、不参与全局搜索与换源。
+    public boolean isUserHidden() {
+        return !getKey().isEmpty() && Prefers.getBoolean("site_hidden_" + getKey());
+    }
+
+    public Site setUserHidden(boolean hidden) {
+        if (!getKey().isEmpty()) Prefers.put("site_hidden_" + getKey(), hidden);
+        return this;
+    }
+
+    public boolean isHidden() {
+        return isHide() || isUserHidden();
+    }
+
     public boolean isIndex() {
         return getIndexs() == 1;
     }
 
     public boolean isSearchable() {
-        return getSearchable() == 1;
+        return getSearchable() == 1 && !isUserHidden();
     }
 
     public void setSearchable(Integer searchable) {
@@ -288,7 +304,7 @@ public class Site implements Parcelable {
     }
 
     public boolean isChangeable() {
-        return getChangeable() == 1;
+        return getChangeable() == 1 && !isUserHidden();
     }
 
     public void setChangeable(Integer changeable) {
