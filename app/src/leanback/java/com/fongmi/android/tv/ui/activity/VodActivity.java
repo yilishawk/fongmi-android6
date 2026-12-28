@@ -54,10 +54,15 @@ public class VodActivity extends BaseActivity implements TypeAdapter.OnClickList
     }
 
     public static void start(Activity activity, String key, Result result) {
+        start(activity, key, result, null);
+    }
+
+    public static void start(Activity activity, String key, Result result, String typeId) {
         if (result == null || result.getTypes().isEmpty()) return;
         Intent intent = new Intent(activity, VodActivity.class);
         intent.putExtra("key", key);
         intent.putExtra("result", result);
+        intent.putExtra("typeId", typeId);
         activity.startActivity(intent);
     }
 
@@ -88,6 +93,7 @@ public class VodActivity extends BaseActivity implements TypeAdapter.OnClickList
         setRecyclerView();
         setTypes();
         setPager();
+        setInitialType();
         setViewModel();
     }
 
@@ -178,6 +184,21 @@ public class VodActivity extends BaseActivity implements TypeAdapter.OnClickList
         mBinding.pager.setAdapter(new PageAdapter(getSupportFragmentManager()));
     }
 
+    // 从合并首页按 OK 进入时落到当时停留的分类，而不是默认第一个；
+    // 无 typeId（收藏夹/切爬虫等入口）保持原行为落第一个。
+    private void setInitialType() {
+        String typeId = getIntent().getStringExtra("typeId");
+        if (TextUtils.isEmpty(typeId)) return;
+        int index = 0;
+        for (int i = 0; i < getResult().getTypes().size(); i++) {
+            if (typeId.equals(getResult().getTypes().get(i).getTypeId())) { index = i; break; }
+        }
+        if (index == 0) return;
+        mBinding.pager.setCurrentItem(index, false);
+        mBinding.recycler.setSelectedPosition(index);
+        mBinding.recycler.requestFocus();
+    }
+
     private void onChildSelected(@Nullable RecyclerView.ViewHolder child) {
         if (mOldView != null) mOldView.setSelected(false);
         if ((mOldView = child != null ? child.itemView : null) == null) return;
@@ -217,6 +238,8 @@ public class VodActivity extends BaseActivity implements TypeAdapter.OnClickList
 
     @Override
     public void onItemClick(Class item) {
+        int index = mAdapter.indexOf(item);
+        if (index >= 0 && index != mBinding.pager.getCurrentItem()) mBinding.pager.setCurrentItem(index, false);
         updateFilter(item);
     }
 
