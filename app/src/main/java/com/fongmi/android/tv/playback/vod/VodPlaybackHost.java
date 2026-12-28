@@ -78,6 +78,15 @@ public interface VodPlaybackHost {
 
     void renderFlags(List<Flag> items);
 
+    /** 某组测速出结果，只刷新线路行文案，不动焦点/选中。 */
+    default void renderFlagSpeed() {
+    }
+
+    /** 线路组已按速度重排：刷新列表并把选中位置对回当前组（焦点在行内时不抢）。 */
+    default void renderFlagsSorted(List<Flag> items, Flag selected) {
+        renderFlags(items);
+    }
+
     void renderEpisodes(List<Episode> items);
 
     void renderFlagSelection(Flag item);

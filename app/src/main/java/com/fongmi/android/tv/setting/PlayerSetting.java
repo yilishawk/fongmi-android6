@@ -131,6 +131,15 @@ public class PlayerSetting {
     public static boolean isOsdSpeed() { return Prefers.getBoolean("osd_speed"); }
     public static void putOsdSpeed(boolean v) { Prefers.put("osd_speed", v); }
 
+    /** 详情页测速完成后自动按速度降序排线路组，默认关。 */
+    public static boolean isAutoSortSpeed() {
+        return Prefers.getBoolean("auto_sort_speed");
+    }
+
+    public static void putAutoSortSpeed(boolean auto) {
+        Prefers.put("auto_sort_speed", auto);
+    }
+
     public static int getBuffer() {
         return Math.clamp(Prefers.getInt("buffer"), MIN_BUFFER, MAX_BUFFER);
     }

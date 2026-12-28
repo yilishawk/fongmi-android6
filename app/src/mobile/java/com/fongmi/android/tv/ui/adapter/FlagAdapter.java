@@ -42,6 +42,18 @@ public class FlagAdapter extends RecyclerView.Adapter<FlagAdapter.ViewHolder> {
         return mItems.get(position);
     }
 
+    public List<Flag> getItems() {
+        return new ArrayList<>(mItems);
+    }
+
+    /** 拖拽排序移动一项。 */
+    public void move(int from, int to) {
+        if (from < 0 || to < 0 || from >= mItems.size() || to >= mItems.size()) return;
+        Flag item = mItems.remove(from);
+        mItems.add(to, item);
+        notifyItemMoved(from, to);
+    }
+
     public boolean isEmpty() {
         return getItemCount() == 0;
     }
@@ -60,7 +72,8 @@ public class FlagAdapter extends RecyclerView.Adapter<FlagAdapter.ViewHolder> {
     @Override
     public void onBindViewHolder(@NonNull ViewHolder holder, int position) {
         Flag item = mItems.get(position);
-        holder.binding.text.setText(item.getShow());
+        String speed = item.getSpeedText();
+        holder.binding.text.setText(speed.isEmpty() ? item.getShow() : item.getShow() + " " + speed);
         holder.binding.text.setSelected(item.isSelected());
         holder.binding.text.setOnClickListener(v -> listener.onItemClick(item));
     }

@@ -47,6 +47,7 @@ public class SettingPlayerFragment extends BaseFragment implements UaListener, B
         setPlaybackModeText();
         mBinding.adblockText.setText(Setting.getSwitch(Setting.isAdblock()));
         mBinding.adblockToastText.setText(Setting.getSwitch(Setting.isAdblockToast()));
+        mBinding.autoSortText.setText(Setting.getSwitch(PlayerSetting.isAutoSortSpeed()));
         mBinding.libassText.setText(Setting.getSwitch(PlayerSetting.isLibass()));
         mBinding.bufferText.setText(String.valueOf(PlayerSetting.getBuffer()));
         mBinding.mpvVulkanText.setText(Setting.getSwitch(PlayerSetting.isMpvVulkan()));
@@ -61,6 +62,7 @@ public class SettingPlayerFragment extends BaseFragment implements UaListener, B
         mBinding.decode.setOnClickListener(this::onDecode);
         mBinding.adblock.setOnClickListener(this::setAdblock);
         mBinding.adblockToast.setOnClickListener(this::setAdblockToast);
+        mBinding.autoSort.setOnClickListener(this::setAutoSort);
         mBinding.osd.setOnClickListener(view -> OsdSettingDialog.show(this));
         mBinding.libass.setOnClickListener(this::setLibass);
         mBinding.mpvConf.setOnClickListener(this::onMpvConf);
@@ -154,6 +156,11 @@ public class SettingPlayerFragment extends BaseFragment implements UaListener, B
     private void setAdblockToast(View view) {
         Setting.putAdblockToast(!Setting.isAdblockToast());
         mBinding.adblockToastText.setText(Setting.getSwitch(Setting.isAdblockToast()));
+    }
+
+    private void setAutoSort(View view) {
+        PlayerSetting.putAutoSortSpeed(!PlayerSetting.isAutoSortSpeed());
+        mBinding.autoSortText.setText(Setting.getSwitch(PlayerSetting.isAutoSortSpeed()));
     }
 
     private void setLibass(View view) {

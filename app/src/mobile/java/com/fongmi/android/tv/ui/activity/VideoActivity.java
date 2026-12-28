@@ -34,6 +34,7 @@ import androidx.media3.common.VideoSize;
 import androidx.media3.ui.PlayerSeekView;
 import androidx.media3.ui.PlayerView;
 import androidx.recyclerview.widget.RecyclerView;
+import androidx.recyclerview.widget.ItemTouchHelper;
 import androidx.transition.ChangeBounds;
 import androidx.transition.TransitionManager;
 import androidx.viewbinding.ViewBinding;
@@ -323,6 +324,7 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
         mBinding.actor.setOnClickListener(view -> onActor());
         mBinding.content.setOnClickListener(view -> onContent());
         mBinding.reverse.setOnClickListener(view -> onReverse());
+        mBinding.sort.setOnClickListener(view -> mVod.sortBySpeed());
         mBinding.director.setOnClickListener(view -> onDirector());
         mBinding.name.setOnLongClickListener(view -> onChange());
         mBinding.content.setOnLongClickListener(view -> onCopy());
@@ -377,6 +379,25 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
         mBinding.flag.setItemAnimator(null);
         mBinding.flag.addItemDecoration(new SpaceItemDecoration(8));
         mBinding.flag.setAdapter(mFlagAdapter = new FlagAdapter(this));
+        // 长按拖拽自定义线路顺序（按站点保存），松手即存。
+        new ItemTouchHelper(new ItemTouchHelper.SimpleCallback(ItemTouchHelper.LEFT | ItemTouchHelper.RIGHT, 0) {
+            @Override
+            public boolean onMove(@androidx.annotation.NonNull RecyclerView recyclerView, @androidx.annotation.NonNull RecyclerView.ViewHolder viewHolder, @androidx.annotation.NonNull RecyclerView.ViewHolder target) {
+                mFlagAdapter.move(viewHolder.getAdapterPosition(), target.getAdapterPosition());
+                return true;
+            }
+
+            @Override
+            public void onSwiped(@androidx.annotation.NonNull RecyclerView.ViewHolder viewHolder, int direction) {
+            }
+
+            @Override
+            public void clearView(@androidx.annotation.NonNull RecyclerView recyclerView, @androidx.annotation.NonNull RecyclerView.ViewHolder viewHolder) {
+                super.clearView(recyclerView, viewHolder);
+                mVod.applyFlagOrder(mFlagAdapter.getItems());
+                Notify.show(R.string.detail_flag_order_saved);
+            }
+        }).attachToRecyclerView(mBinding.flag);
         mBinding.quick.setAdapter(mQuickAdapter = new QuickAdapter(this));
         mBinding.episode.setHasFixedSize(true);
         mBinding.episode.setItemAnimator(null);
@@ -633,6 +654,17 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
     @Override
     public void renderEpisodes(List<Episode> items) {
         setEpisodeAdapter(items);
+    }
+
+    @Override
+    public void renderFlagSpeed() {
+        notifyItemChanged(mBinding.flag, mFlagAdapter);
+    }
+
+    @Override
+    public void renderFlagsSorted(List<Flag> items, Flag selected) {
+        mFlagAdapter.addAll(items);
+        scrollToPosition(mBinding.flag, mFlagAdapter.getPosition());
     }
 
     @Override
@@ -1691,6 +1723,7 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
 
     @Override
     protected void onDestroy() {
+        if (mVod != null) mVod.destroy();
         mClock.release();
         saveHistory(true);
         Timer.get().reset();
