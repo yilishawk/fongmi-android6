@@ -131,9 +131,9 @@ public class PlayerSetting {
     public static boolean isOsdSpeed() { return Prefers.getBoolean("osd_speed"); }
     public static void putOsdSpeed(boolean v) { Prefers.put("osd_speed", v); }
 
-    /** 详情页线路测速开关，默认开；关时不测速、不显示速度。 */
+    /** 详情页线路测速开关，默认关；关时不测速、不显示速度。 */
     public static boolean isLineSpeedTest() {
-        return Prefers.getBoolean("line_speed_test", true);
+        return Prefers.getBoolean("line_speed_test", false);
     }
 
     public static void putLineSpeedTest(boolean test) {
