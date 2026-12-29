@@ -31,7 +31,7 @@
 ### 线路：渐进补充、测速与排序
 
 - **渐进补线路**：支持该协议的融合爬虫先返回主线路开始播放，其余来源的线路在后台陆续追加，不打断播放、不抢焦点。普通爬虫/jar 不受影响，仍按原方式一次性出线路。
-- **线路测速开关**（设置 → 播放设置 → 线路测速，默认开）：开启时每条线路旁显示速度；需要解析/解密的地址会先走正常播放解析链再测速，只有 WebView 嗅探类线路显示「-」。关闭后不测速、不显示速度。
+- **线路测速开关**（设置 → 播放设置 → 线路测速，默认关）：开启时每条线路旁显示速度；需要解析/解密的地址会先走正常播放解析链再测速，只有 WebView 嗅探类线路显示「-」。关闭后不测速、不显示速度。
 - **自动按速度排序**：测速开启时才显示该开关（默认关）。开启后线路按速度从快到慢自动重排；关闭时保持自定义顺序。
 - **自定义线路顺序**：按站点保存、跨片子记忆。电视版在详情页长按线路进入排序模式（线路名前出现 ↕），方向键移动位置，OK 或返回保存；手机版长按拖动。排第一的线路默认播放，融合爬虫还会用它做主搜索源；手动切换线路后不会被自动跳回。
 
@@ -52,6 +52,61 @@
 ### 版本识别
 
 - 设置中显示完整版本号（如 `5.6.3 (595)`），点按版本号立即反馈是否为最新；更新弹窗显示新旧版本与更新内容，每个正式版都填写更新说明。
+
+## 线路融合 jar 怎么写（渐进补线路协议）
+
+普通爬虫不用改。只有想把多个来源融合成一个站点、先出主线路再陆续补其余线路时，才需要实现本协议；不支持的壳子/jar 仍按原方式一次性返回全部线路。
+
+### 壳子与 jar 的约定
+
+1. **探测支持**：jar 反射调用爬虫基类的 `b6ProgressiveSupported()`，返回 `true` 才启用渐进模式；方法不存在或返回 false 时，等待全部来源（设总时限）后一次性返回。
+2. **主线路先行**：`detailContent` 先用展示源（或用户自定义顺序排第一的来源）搜索并返回详情，vod 对象带 `"b6_progressive":"<token>"`，当次 `vod_play_from`/`vod_play_url` 只放主线路组。展示源自己的线路必须保留并默认排第一，不能只做展示、不能被副源挤掉；主源无结果时按顺序落到下一个来源。
+3. **后台补线路**：其余来源后台并行搜索（按片名+年份+类型匹配，避免同名错片），完成一组就入队。每个副源设单独时限，首个搜索页失败就放弃该源，不要串行重试拖住详情。
+4. **轮询取增量**：壳子详情显示后约每 500ms（上限约 30s）反射调用爬虫的 `public String progressiveLines(String token)`。每次只返回本次新到的线路组，格式：
+
+   ```json
+   {"done":false,"vod_play_from":"组A$$$组B","vod_play_url":"第1集$地址#第2集$地址$$$第1集$地址"}
+   ```
+
+   全部补完（或超时放弃慢源）时返回 `{"done":true}` 停止轮询。token 状态建议放静态注册表，不要只绑实例字段；带 token 的详情不要缓存。
+5. **自定义顺序**：壳子在 `detailContent` 前反射调用 `public void b6SetFlagOrder(String json)`（json 为用户保存的线路名顺序数组）。排第一的来源做主搜索源；没有该方法的爬虫会被静默跳过。线路名匹配要兼容纯名与带装饰的名。
+6. **播放分发**：融合爬虫的集数 id 带来源前缀（如 `DB|`、`CZ|`），`playerContent` 按前缀委托回原来源爬虫解析，不要复制各来源的搜索/域名逻辑——原爬虫改域名，融合线路与原站点同时生效。
+7. **测速兼容**：带前缀的集数 id 不是直链，壳子测速会先走该爬虫正常的 `playerContent` 解析链再测，jar 侧不用为测速做特殊处理。
+
+### 最小骨架（伪代码）
+
+```java
+public class FusionSpider extends Spider {
+    private volatile List<String> flagOrder = Collections.emptyList();
+    private static final Map<String, Queue<String[]>> PENDING = new ConcurrentHashMap<>();
+    private static final Set<String> DONE = ConcurrentHashMap.newKeySet();
+
+    public void b6SetFlagOrder(String json) { /* 解析线路名顺序存 flagOrder */ }
+
+    private boolean progressiveSupported() {
+        try {
+            Method m = Spider.class.getDeclaredMethod("b6ProgressiveSupported");
+            return Boolean.TRUE.equals(m.invoke(this));
+        } catch (Throwable e) { return false; }
+    }
+
+    public String detailContent(List<String> ids) {
+        // 1) 按 flagOrder 选主源（无顺序时展示源第一），搜索匹配片名+年份
+        // 2) 不支持渐进：等全部副源（总时限内）一次性拼 vod_play_from/url 返回
+        // 3) 支持渐进：生成 token，后台并行跑副源，完成一组入 PENDING 队列
+        //    返回主线路 vod，并带 "b6_progressive": token
+    }
+
+    public String progressiveLines(String token) {
+        // 取出队列中已完成的组拼成 {done, vod_play_from, vod_play_url} 返回；
+        // 队列空且未完成返回 {"done":false}，全部完成返回 {"done":true}
+    }
+
+    public String playerContent(String flag, String id, List<String> vipFlags) {
+        // 按 id 前缀委托给对应来源爬虫的 playerContent
+    }
+}
+```
 
 ## 与上游的关系
 
