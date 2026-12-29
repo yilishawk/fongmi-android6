@@ -1,68 +1,121 @@
-# 影視TV
+# FongMi TV b6（Android 6 适配版）
 
-適用於 Android TV 與手機的影音應用程式，整合媒體瀏覽與播放體驗，並支援外部配置與 [CatVod](https://github.com/CatVodTVOfficial/CatVodTVJarLoader) Spider 介面擴充。
+基于 [FongMi/TV](https://github.com/FongMi/TV) 的个人适配分支，最低支持 **Android 6.0（API 23）**，包名带 `.b6` 后缀（`com.fongmi.android.tv.b6`），可与原版共存安装。主要在电视上使用，也提供手机版。
 
-**App 本身不內建或提供任何內容來源。** 外部內容需自行配置，也可開啟本地媒體檔案或推送媒體網址。
+**App 本身不内置或提供任何内容来源。** 外部内容需自行配置订阅，也可打开本地媒体文件或推送媒体网址。配置格式与 Spider 接口见上游文档：[使用与开发指南](https://fongmi.github.io/TV/)。
 
-[使用與開發指南](https://fongmi.github.io/TV/) · [討論群組](https://t.me/fongmi_official)
+当前正式版：**5.6.3 (595)**。
 
-## 開始使用
+## 安装
 
-1. 安裝適合裝置的 APK：`leanback` 為電視版，`mobile` 為手機版；依 Android 系統支援的 ABI 選擇 `arm64-v8a` 或 `armeabi-v7a`。最低需求為 Android 7.0（API 24）。
-2. 在設定中加入自己的配置，格式與欄位見[配置範例](https://fongmi.github.io/TV/config/#examples)。
-3. 也可從系統檔案管理員開啟媒體檔案，或透過推送入口播放媒體網址。
+从 [Releases](https://github.com/yilishawk/fongmi-android6/releases) 下载对应 APK：
 
-## 主要功能
-
-- **播放**：Media3／ExoPlayer、mpv、硬解與 FFmpeg 軟解；字幕、彈幕、音軌、倍速與片頭／片尾跳過。
-- **瀏覽與管理**：分類篩選、搜尋、播放記錄、收藏與無痕模式。
-- **播放清單**：M3U／TXT／JSON 格式、清單分組與 XMLTV 節目資訊。
-- **操作**：電視遙控器、手機手勢、畫中畫與背景音訊。
-- **互通**：DLNA 投放／接收、Android Auto、本地 HTTP 控制與裝置同步。
-
-實際能力依配置、媒體、播放引擎與裝置而異；本地 HTTP API 僅供可信任區域網路使用，不要直接轉發到公網。
-
-## 開發文件
-
-| 文件 | 內容 |
+| 设备 | APK |
 | --- | --- |
-| [App 功能](https://fongmi.github.io/TV/features/) | 操作與功能介紹 |
-| [配置字典](https://fongmi.github.io/TV/config/) | 配置欄位、網路設定與 JSON 範例 |
-| [擴充介接](https://fongmi.github.io/TV/spider/) | Java／Python／JavaScript 範例、方法與回傳格式 |
-| [本地 API](https://fongmi.github.io/TV/local/) | 播放控制、推送、檔案與同步端點 |
-| [網站維護](website/README.md) | 靜態網站建置與 GitHub Pages 發布 |
+| 电视（64 位） | `leanback-arm64_v8a-b6.apk` |
+| 电视（32 位，如小米 MiTV4 等老电视） | `leanback-armeabi_v7a-b6.apk` |
+| 手机（64 位） | `mobile-arm64_v8a-b6.apk` |
+| 手机（32 位） | `mobile-armeabi_v7a-b6.apk` |
 
-`app/src/main/` 為共用邏輯，`app/src/leanback/`、`app/src/mobile/` 為各自的 UI。模組清單見 [settings.gradle](settings.gradle)，SDK 與依賴版本見 [libs.versions.toml](gradle/libs.versions.toml)。
+装错 ABI 会安装失败，按设备实际支持的 ABI 选择。正式版可通过应用内更新升级；点按设置里的版本号手动检查更新时，会同时列出最新正式版与最新测试包（Pre-release）供选择安装，不用再去 GitHub 手动下载。测试包与当前正式版同 versionCode，可覆盖安装；下一正式版 versionCode 更高，装了测试包也能通过更新切回正式版。
 
-## Windows 建置
+## b6 新增功能
 
-先準備以下環境與檔案：
+### 首页与分类
 
-- **JDK 21、Android SDK、Python 3.10**。SDK 平台版本依 `compileSdk` 設定；Python 可用 `py -3.10 --version` 確認，找不到時在 [chaquo/build.gradle](chaquo/build.gradle) 的 Python 區塊設定 `buildPython`。
-- **配套 AAR**：放入 `app/libs/`。`lib-*.aar` 未納入 Git，單純 clone 不包含完整播放器依賴。
-- **自己的簽章檔與 `local.properties`**：在儲存庫根目錄建立下列設定，將所有範例值替換成自己的資料。
+- **合并首页**：启动即进入合并首页，顶部一排「首页 + 全部分类」页签，带爬虫名与时钟；左右移动预览分类，点「首页」或爬虫名打开爬虫列表，工具栏在分类页自动隐藏。爬虫列表快速弹出。
+- **首页内展开筛选**：停在分类页签（如电视剧）按一次 OK，筛选直接在首页内展开，首页/分类页签保留，左移即可回首页，不用跳页再返回；再按 OK、菜单键或返回键收起。筛选选择按分类保留，切走再回来不丢失，翻页带已选条件。
+- **分类页一排布局**：完整分类页的爬虫名与分类标题同一排；从首页进分类页落到当前分类并直接呼出筛选。
+- **隐藏站点**：设置 → 点播首页站点弹窗里可隐藏某个爬虫（电视版点眼睛图标进入隐藏模式后勾选，手机版点站点旁眼睛图标）；隐藏后站点列表不显示、不参与全局搜索与换源，需要时在同一弹窗恢复显示。当前首页站点不能隐藏，需先切换站点。
 
-```properties
-sdk.dir=C:/Android/Sdk
-storeFile=C:/keys/yingshi-tv.jks
-keyAlias=your-key-alias
-storePassword=your-keystore-password
+### 线路：渐进补充、测速与排序
+
+- **渐进补线路**：支持该协议的融合爬虫先返回主线路开始播放，其余来源的线路在后台陆续追加，不打断播放、不抢焦点。普通爬虫/jar 不受影响，仍按原方式一次性出线路。
+- **线路测速开关**（设置 → 播放设置 → 线路测速，默认关）：开启时每条线路旁显示速度；需要解析/解密的地址会先走正常播放解析链再测速，只有 WebView 嗅探类线路显示「-」。关闭后不测速、不显示速度。
+- **自动按速度排序**：测速开启时才显示该开关（默认关）。开启后线路按速度从快到慢自动重排；关闭时保持自定义顺序。
+- **自定义线路顺序**：按站点保存、跨片子记忆。电视版在详情页长按线路进入排序模式（线路名前出现 ↕），方向键移动位置，OK 或返回保存；手机版长按拖动。排第一的线路默认播放，融合爬虫还会用它做主搜索源；手动切换线路后不会被自动跳回。
+
+### 播放
+
+- **MPV 智能去广**：MPV 引擎通过本地代理删除检测到的插播广告段（通用结构检测，不针对特定域名）；无法安全删除时退到快进跳过。每集提示一次「智能去广：已剔除 N 段插播」，可在设置中关闭提示。
+- **弹幕**：设置 → 播放设置 → 弹幕，含弹幕加载、搜索接口、自动搜索、爬虫优先；搜索接口支持 `{name}`/`{episode}` 占位符的 GET 地址（或 POST 参数），返回 `[{name,url}]` 列表。字号、透明度、密度、显示类型等外观在播放页弹幕面板里调整，实时生效。
+- **屏显设置（OSD）**：标题、分辨率、时间、进度、网速五项可单独开关，默认全关；控制栏显示时常驻屏显自动隐藏。
+- **磁力/迅雷**：元数据与子任务等待延长到 30 秒，超时明确报错。
+- 播放引擎为 EXO 与 MPV 两种。
+
+### 配置与缓存
+
+- **本地配置缓存**：订阅配置缓存在本地，启动先读缓存快速进入，后台静默检查更新，有变化时提示「配置有更新，下次启动生效」；断网也能用缓存启动。缓存不在缓存目录里，清理缓存不会删配置。
+- **手动更新配置**：设置里的「更新配置」强制拉取最新配置，并强制刷新 Spider jar（即使配置内容没变、订阅里没写 jar 校验值），显示「已更新/已是最新」、jar 短哈希与上次检查时间，方便确认新 jar 是否真的加载。
+- **自动清理缓存**：启动时后台按白名单清理（迅雷下载、EPG、旧 jar、字幕、调试日志等），阈值可设关/512MB/1GB/2GB，默认 1GB；不碰历史、收藏、配置与登录状态。
+
+### 版本识别
+
+- 设置中显示完整版本号（如 `5.6.3 (595)`），点按版本号立即反馈是否为最新；更新弹窗显示新旧版本与更新内容，每个正式版都填写更新说明。
+
+## 线路融合 jar 怎么写（渐进补线路协议）
+
+普通爬虫不用改。只有想把多个来源融合成一个站点、先出主线路再陆续补其余线路时，才需要实现本协议；不支持的壳子/jar 仍按原方式一次性返回全部线路。
+
+### 壳子与 jar 的约定
+
+1. **探测支持**：jar 反射调用爬虫基类的 `b6ProgressiveSupported()`，返回 `true` 才启用渐进模式；方法不存在或返回 false 时，等待全部来源（设总时限）后一次性返回。
+2. **主线路先行**：`detailContent` 先用展示源（或用户自定义顺序排第一的来源）搜索并返回详情，vod 对象带 `"b6_progressive":"<token>"`，当次 `vod_play_from`/`vod_play_url` 只放主线路组。展示源自己的线路必须保留并默认排第一，不能只做展示、不能被副源挤掉；主源无结果时按顺序落到下一个来源。
+3. **后台补线路**：其余来源后台并行搜索（按片名+年份+类型匹配，避免同名错片），完成一组就入队。每个副源设单独时限，首个搜索页失败就放弃该源，不要串行重试拖住详情。
+4. **轮询取增量**：壳子详情显示后约每 500ms（上限约 30s）反射调用爬虫的 `public String progressiveLines(String token)`。每次只返回本次新到的线路组，格式：
+
+   ```json
+   {"done":false,"vod_play_from":"组A$$$组B","vod_play_url":"第1集$地址#第2集$地址$$$第1集$地址"}
+   ```
+
+   全部补完（或超时放弃慢源）时返回 `{"done":true}` 停止轮询。token 状态建议放静态注册表，不要只绑实例字段；带 token 的详情不要缓存。
+5. **自定义顺序**：壳子在 `detailContent` 前反射调用 `public void b6SetFlagOrder(String json)`（json 为用户保存的线路名顺序数组）。排第一的来源做主搜索源；没有该方法的爬虫会被静默跳过。线路名匹配要兼容纯名与带装饰的名。
+6. **播放分发**：融合爬虫的集数 id 带来源前缀（如 `DB|`、`CZ|`），`playerContent` 按前缀委托回原来源爬虫解析，不要复制各来源的搜索/域名逻辑——原爬虫改域名，融合线路与原站点同时生效。
+7. **测速兼容**：带前缀的集数 id 不是直链，壳子测速会先走该爬虫正常的 `playerContent` 解析链再测，jar 侧不用为测速做特殊处理。
+
+### 最小骨架（伪代码）
+
+```java
+public class FusionSpider extends Spider {
+    private volatile List<String> flagOrder = Collections.emptyList();
+    private static final Map<String, Queue<String[]>> PENDING = new ConcurrentHashMap<>();
+    private static final Set<String> DONE = ConcurrentHashMap.newKeySet();
+
+    public void b6SetFlagOrder(String json) { /* 解析线路名顺序存 flagOrder */ }
+
+    private boolean progressiveSupported() {
+        try {
+            Method m = Spider.class.getDeclaredMethod("b6ProgressiveSupported");
+            return Boolean.TRUE.equals(m.invoke(this));
+        } catch (Throwable e) { return false; }
+    }
+
+    public String detailContent(List<String> ids) {
+        // 1) 按 flagOrder 选主源（无顺序时展示源第一），搜索匹配片名+年份
+        // 2) 不支持渐进：等全部副源（总时限内）一次性拼 vod_play_from/url 返回
+        // 3) 支持渐进：生成 token，后台并行跑副源，完成一组入 PENDING 队列
+        //    返回主线路 vod，并带 "b6_progressive": token
+    }
+
+    public String progressiveLines(String token) {
+        // 取出队列中已完成的组拼成 {done, vod_play_from, vod_play_url} 返回；
+        // 队列空且未完成返回 {"done":false}，全部完成返回 {"done":true}
+    }
+
+    public String playerContent(String flag, String id, List<String> vipFlags) {
+        // 按 id 前缀委托给对应来源爬虫的 playerContent
+    }
+}
 ```
 
-金鑰密碼與 keystore 密碼共用 `storePassword`；不要提交簽章檔或真實密碼。
+## 与上游的关系
 
-在儲存庫根目錄以 PowerShell 執行：
+本仓库与上游 FongMi/TV 无共同祖先，上游更新按需选择性移植、逐项在真机验证后合入，不做整体合并。上游原有功能（分类筛选、搜索、播放记录、收藏、直播列表、DLNA、画中画等）保留，实际能力依配置、媒体、播放引擎与设备而异。
 
-```powershell
-# 電視版
-.\gradlew.bat :app:assembleLeanbackRelease
+开发约定：修复与新功能先走分支、打包测试包真机验证，通过后再合入 `main` 发正式版。
 
-# 手機版
-.\gradlew.bat :app:assembleMobileRelease
-```
+## 构建
 
-APK 按 ABI 分包並輸出至 `Release/apk/`。簽章不同的 APK 不能直接覆蓋既有安裝。網站位於 `website/`，可獨立建置，不需編譯 Android App。
+正式版与测试包由 GitHub Actions 手动触发构建，一次产出 leanback/mobile × arm64_v8a/armeabi_v7a 共 4 个 APK 及应用内更新用的 `leanback.json`/`mobile.json`。本地构建需要 JDK、Android SDK 及 `app/libs/` 下的配套 AAR（未全部纳入 Git），单纯 clone 不保证可直接编译出完整播放器。
 
-## Star History
-
-[![Star History Chart](https://api.star-history.com/svg?repos=FongMi/TV&type=Date)](https://www.star-history.com/#FongMi/TV&Date)
+`app/src/main/` 为共用逻辑，`app/src/leanback/`、`app/src/mobile/` 为各自的 UI。

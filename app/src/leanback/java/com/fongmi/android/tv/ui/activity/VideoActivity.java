@@ -297,7 +297,6 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
         mBinding.keep.setOnClickListener(view -> onKeep());
         mBinding.video.setOnClickListener(view -> onVideo());
         mBinding.change.setOnClickListener(view -> onChange());
-        mBinding.sort.setOnClickListener(view -> mVod.sortBySpeed());
         mBinding.content.setOnClickListener(view -> onContent());
         mBinding.control.action.text.setOnClickListener(this::onTrack);
         mBinding.control.action.audio.setOnClickListener(this::onTrack);
@@ -800,6 +799,12 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
     private boolean onFlagSortingKey(KeyEvent event) {
         if (mSortingFlag == null) return false;
         if (event.getAction() != KeyEvent.ACTION_DOWN) return true;
+        // 长按 OK 进入排序模式时，同一次按压的重复 DOWN（repeatCount>0）不能当确认，
+        // 否则刚进模式就被自己的长按保存退出，方向键根本来不及移动。
+        if (event.getRepeatCount() > 0 && (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_CENTER
+                || event.getKeyCode() == KeyEvent.KEYCODE_ENTER
+                || event.getKeyCode() == KeyEvent.KEYCODE_NUMPAD_ENTER
+                || event.getKeyCode() == KeyEvent.KEYCODE_BACK)) return true;
         switch (event.getKeyCode()) {
             case KeyEvent.KEYCODE_DPAD_LEFT:
             case KeyEvent.KEYCODE_DPAD_UP:

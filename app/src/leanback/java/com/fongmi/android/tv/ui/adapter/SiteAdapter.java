@@ -12,6 +12,7 @@ import com.fongmi.android.tv.bean.Site;
 import com.fongmi.android.tv.databinding.AdapterSiteBinding;
 import com.fongmi.android.tv.databinding.AdapterSiteSwitchBinding;
 import com.fongmi.android.tv.setting.Setting;
+import com.fongmi.android.tv.utils.Notify;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -26,6 +27,7 @@ public class SiteAdapter extends RecyclerView.Adapter<SiteAdapter.ViewHolder> {
     private static final int TYPE_ACTION = 1;
 
     private final OnClickListener listener;
+    private final boolean action;
     private final List<Site> mItems;
     private int type;
     private int siteMode = Setting.getSiteMode();
@@ -37,8 +39,9 @@ public class SiteAdapter extends RecyclerView.Adapter<SiteAdapter.ViewHolder> {
     private int bindCount;
     private long bindMs;
 
-    public SiteAdapter(OnClickListener listener) {
+    public SiteAdapter(OnClickListener listener, boolean action) {
         this.listener = listener;
+        this.action = action;
         this.mItems = new ArrayList<>();
         this.addAll();
     }
@@ -60,15 +63,16 @@ public class SiteAdapter extends RecyclerView.Adapter<SiteAdapter.ViewHolder> {
     }
 
     public void selectAll() {
-        setEnable(type != 3);
+        setEnable(true);
     }
 
     public void cancelAll() {
-        setEnable(type == 3);
+        setEnable(false);
     }
 
     private void addAll() {
-        for (Site site : VodConfig.get().getSites()) if (!site.isHide()) mItems.add(site);
+        // 设置弹窗（action）要能恢复显示，必须列出手动隐藏的站点；普通切换列表不显示隐藏站点。
+        for (Site site : VodConfig.get().getSites()) if (!site.isHide() && (action || !site.isUserHidden())) mItems.add(site);
     }
 
     public List<Site> getItems() {
@@ -133,27 +137,41 @@ public class SiteAdapter extends RecyclerView.Adapter<SiteAdapter.ViewHolder> {
     }
 
     private boolean getChecked(Site item) {
-        if (type == 1) return item.isSearchable();
-        if (type == 2) return item.isChangeable();
+        // 用原始值判断：隐藏站点 isSearchable/isChangeable 恒为 false，勾选态不能跟着变。
+        if (type == 1) return item.getSearchable() == 1;
+        if (type == 2) return item.getChangeable() == 1;
+        if (type == 3) return !item.isUserHidden();
         return false;
     }
 
     private void setListener(Site item, int position) {
         if (type == 0) listener.onItemClick(item);
-        if (type == 1) item.setSearchable(!item.isSearchable()).save();
-        if (type == 2) item.setChangeable(!item.isChangeable()).save();
+        if (type == 1) item.setSearchable(item.getSearchable() != 1).save();
+        if (type == 2) item.setChangeable(item.getChangeable() != 1).save();
+        if (type == 3) toggleHidden(item);
         if (type != 0) notifyItemChanged(position);
     }
 
     private boolean setLongListener(Site item) {
-        if (type == 1) setEnable(!item.isSearchable());
-        if (type == 2) setEnable(!item.isChangeable());
+        if (type == 1) setEnable(item.getSearchable() != 1);
+        if (type == 2) setEnable(item.getChangeable() != 1);
+        if (type == 3) setEnable(item.isUserHidden());
         return true;
+    }
+
+    private void toggleHidden(Site item) {
+        if (!item.isUserHidden() && item.equals(VodConfig.get().getHome())) {
+            Notify.show("当前首页站点不能隐藏，请先切换站点");
+            return;
+        }
+        item.setUserHidden(!item.isUserHidden());
     }
 
     private void setEnable(boolean enable) {
         if (type == 1) for (Site site : mItems) site.setSearchable(enable).save();
         if (type == 2) for (Site site : mItems) site.setChangeable(enable).save();
+        // enable=显示；批量隐藏时跳过当前首页站点。
+        if (type == 3) for (Site site : mItems) if (enable || !site.equals(VodConfig.get().getHome())) site.setUserHidden(!enable);
         notifyItemRangeChanged(0, getItemCount());
     }
 

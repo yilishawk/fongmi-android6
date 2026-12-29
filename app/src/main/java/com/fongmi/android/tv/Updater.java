@@ -20,6 +20,7 @@ import com.github.catvod.crawler.DebugLogStore;
 import com.github.catvod.net.OkHttp;
 import com.github.catvod.utils.Path;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.File;
@@ -37,6 +38,20 @@ public class Updater implements Download.Callback, UpdateListener {
     // Setting.getUpdate() 默认 true）失败**不弹**提示 —— 否则每次开机都要打扰一次；
     // 手动检查才把失败原因摆出来。两条路径都会写 DebugLogStore。
     private boolean manual;
+    // 测试渠道：手动检查时选中的包（正式版 / 测试包）。selectedUrl 为空 = 走旧的 latest 正式版地址。
+    private Release formal;
+    private Release test;
+    private String selectedUrl;
+    private boolean formalIsTest;
+
+    private static class Release {
+        String tag;
+        String name;
+        String desc;
+        String published;
+        String apkUrl;
+        int code;
+    }
 
     private Updater() {
         this.download = Download.create(getDownloadUrl(), getFile());
@@ -113,7 +128,7 @@ public class Updater implements Download.Callback, UpdateListener {
      * 所以 json 现在也走 applyProxy（见 getJson），两条链路同构。
      */
     private String getDownloadUrl() {
-        return applyProxy(getApk());
+        return TextUtils.isEmpty(selectedUrl) ? applyProxy(getApk()) : applyProxy(selectedUrl);
     }
 
     private String normalizeProxy(String proxy) {
@@ -139,6 +154,9 @@ public class Updater implements Download.Callback, UpdateListener {
     }
 
     private void doInBackground(FragmentActivity activity) {
+        // 手动检查：同时列最新正式版 + 最新测试包供选择（测试渠道）。
+        // 自动检查保持旧行为：只看正式版、只有更高 versionCode 才提示，避免每次启动打扰。
+        if (manual && checkChannels(activity)) return;
         try {
             JSONObject object = new JSONObject(OkHttp.string(getJson()));
             String name = object.optString("name");
@@ -165,6 +183,118 @@ public class Updater implements Download.Callback, UpdateListener {
         }
     }
 
+    /**
+     * 测试渠道：Releases API 取最新正式版与最新测试包（pre-release），弹窗二选一。
+     * versionCode 策略：测试包与当前正式版同号（分支不抬号），同号可覆盖安装，
+     * 正式↔测试双向切换；下一正式版抬号后更高，装了测试包也能更新切回。
+     * 低于已装 versionCode 的包系统不允许覆盖，选中时直接提示、不下载。
+     * API 不可达时返回 false，退回旧的 latest 正式版检测。
+     */
+    private boolean checkChannels(FragmentActivity activity) {
+        try {
+            JSONArray releases = new JSONArray(fetchReleases());
+            Release foundFormal = null;
+            Release foundTest = null;
+            for (int i = 0; i < releases.length() && (foundFormal == null || foundTest == null); i++) {
+                JSONObject item = releases.optJSONObject(i);
+                if (item == null || item.optBoolean("draft")) continue;
+                Release release = parseRelease(item);
+                if (release == null) continue;
+                if (item.optBoolean("prerelease")) {
+                    if (foundTest == null) foundTest = release;
+                } else if (foundFormal == null) {
+                    foundFormal = release;
+                }
+            }
+            if (foundFormal == null && foundTest == null) return false;
+            formal = foundFormal;
+            test = foundTest;
+            // 只有测试包时把它放确认按钮，避免确认按钮指向不存在的正式版。
+            if (formal == null) {
+                formal = test;
+                test = null;
+                formalIsTest = true;
+            }
+            App.post(() -> showChannels(activity));
+            return true;
+        } catch (Exception e) {
+            DebugLogStore.add("update", "channel check failed error=" + e);
+            return false;
+        }
+    }
+
+    private String fetchReleases() throws Exception {
+        try {
+            return OkHttp.string(Github.RELEASES_API);
+        } catch (Exception e) {
+            // 直连 api.github.com 不通时再试用户配置的加速前缀。
+            if (TextUtils.isEmpty(Setting.getUpdateProxy())) throw e;
+            return OkHttp.string(applyProxy(Github.RELEASES_API));
+        }
+    }
+
+    private Release parseRelease(JSONObject item) {
+        String apkName = BuildConfig.FLAVOR + "-" + getAbi() + getCoexistSuffix() + ".apk";
+        String jsonName = BuildConfig.FLAVOR + ".json";
+        String apkUrl = null;
+        String jsonUrl = null;
+        JSONArray assets = item.optJSONArray("assets");
+        if (assets == null) return null;
+        for (int i = 0; i < assets.length(); i++) {
+            JSONObject asset = assets.optJSONObject(i);
+            if (asset == null) continue;
+            if (apkName.equals(asset.optString("name"))) apkUrl = asset.optString("browser_download_url");
+            if (jsonName.equals(asset.optString("name"))) jsonUrl = asset.optString("browser_download_url");
+        }
+        if (TextUtils.isEmpty(apkUrl)) return null;
+        Release release = new Release();
+        release.tag = item.optString("tag_name");
+        release.name = release.tag;
+        release.desc = item.optString("body");
+        release.published = item.optString("published_at");
+        release.apkUrl = apkUrl;
+        // 包内 versionCode 以该 release 的 <flavor>.json 为准（CI 生成），拿不到则按 0 处理、选中时提示。
+        if (!TextUtils.isEmpty(jsonUrl)) {
+            try {
+                JSONObject meta = new JSONObject(OkHttp.string(applyProxy(jsonUrl)));
+                release.code = meta.optInt("code");
+                if (!TextUtils.isEmpty(meta.optString("name"))) release.name = meta.optString("name");
+                if (!TextUtils.isEmpty(meta.optString("desc"))) release.desc = meta.optString("desc");
+            } catch (Exception e) {
+                DebugLogStore.add("update", "channel meta failed tag=" + release.tag + " error=" + e);
+            }
+        }
+        return release;
+    }
+
+    private String describe(String label, Release release) {
+        if (release == null) return "";
+        String date = release.published == null ? "" : release.published.replace("T", " ").replace("Z", "");
+        StringBuilder sb = new StringBuilder();
+        sb.append("【").append(label).append("】").append(release.name)
+                .append(" (").append(release.code).append(") ").append(release.tag);
+        if (!TextUtils.isEmpty(date)) sb.append("\n").append(date);
+        if (!TextUtils.isEmpty(release.desc)) sb.append("\n").append(release.desc.trim());
+        return sb.toString();
+    }
+
+    private void showChannels(FragmentActivity activity) {
+        if (activity == null || activity.isFinishing()) return;
+        dismiss();
+        this.activity = activity;
+        String title = ResUtil.getString(R.string.update_choose, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE);
+        StringBuilder desc = new StringBuilder();
+        desc.append(describe(ResUtil.getString(formalIsTest ? R.string.update_test : R.string.update_formal), formal));
+        if (test != null) {
+            if (desc.length() > 0) desc.append("\n\n");
+            desc.append(describe(ResUtil.getString(R.string.update_test), test));
+        }
+        UpdateDialog created = UpdateDialog.create().title(title).desc(desc.toString()).listener(this);
+        if (formal != null) created.confirmText(ResUtil.getString(formalIsTest ? R.string.update_test : R.string.update_formal));
+        if (test != null) created.testText(ResUtil.getString(R.string.update_test));
+        dialog = created.show(activity);
+    }
+
     private void show(FragmentActivity activity, String version, int code, String desc) {
         if (activity == null || activity.isFinishing()) return;
         dismiss();
@@ -177,6 +307,26 @@ public class Updater implements Download.Callback, UpdateListener {
 
     @Override
     public void onConfirm(View view) {
+        if (formal != null && !select(view, formal)) return;
+        startDownload(view);
+    }
+
+    @Override
+    public void onTest(View view) {
+        if (test != null && select(view, test)) startDownload(view);
+    }
+
+    /** 选中一个包：低于已装 versionCode 无法覆盖安装，直接提示；同号/更高可装。 */
+    private boolean select(View view, Release release) {
+        if (release.code > 0 && release.code < BuildConfig.VERSION_CODE) {
+            Notify.show(ResUtil.getString(R.string.update_downgrade, release.code, BuildConfig.VERSION_CODE));
+            return false;
+        }
+        selectedUrl = release.apkUrl;
+        return true;
+    }
+
+    private void startDownload(View view) {
         view.setEnabled(false);
         // ⭐ API ≤ 23：装包必须经过**共享外部存储的公共目录**（见 FileUtil.getInstallStagingDir）——
         // 应用私有目录和 Android/data/<pkg> 安装器都读不到，下完了也装不上。而写公共目录需要

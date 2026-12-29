@@ -49,7 +49,6 @@
     <string name="play_scale">原始</string>
     <string name="play_config">配置</string>
     <string name="play_change">換源</string>
-    <string name="detail_sort_speed">按速度排序</string>
     <string name="detail_flag_order_hint">長按線路後用方向鍵移動，確認儲存順序</string>
     <string name="detail_flag_order_saved">已儲存該站點線路順序</string>
     <string name="play_invert">反轉</string>
@@ -319,6 +318,7 @@
     <string name="player_adblock">智慧去廣</string>
     <string name="player_adblock_toast">去廣提示</string>
     <string name="player_auto_sort_speed">自動按速度排序</string>
+    <string name="player_line_speed_test">線路測速</string>
     <string name="player_osd">螢幕顯示設定</string>
     <string name="osd_title">標題</string>
     <string name="osd_size">解析度</string>
@@ -401,6 +401,10 @@
     <string name="update_latest_detail">已是最新版本：%1$s (%2$d)</string>
     <string name="update_confirm">更新</string>
     <string name="update_install_unavailable">系統沒有可用的安裝元件，請手動安裝。</string>
+    <string name="update_formal">正式版</string>
+    <string name="update_test">測試包</string>
+    <string name="update_choose">選擇要安裝的包。目前 %1$s (%2$d)。同號可覆蓋安裝；正式版號更高時可從測試包切回。</string>
+    <string name="update_downgrade">該包版本 (%1$d) 低於目前已裝版本 (%2$d)，無法覆蓋安裝。</string>
     <string name="update_failed">更新檢查失敗</string>
 
     <!-- Crash -->

@@ -416,7 +416,7 @@ public class VodPlaybackController {
 
     /**
      * 详情二次刷新补线路 + 线路测速：详情显示后启动，不阻塞播放。
-     * 有 b6_progressive token 才轮询补组；测速对每组都跑。
+     * 有 b6_progressive token 才轮询补组；测速开关开时对每组都跑。
      * 换片（requestDetail/reset）即停，旧回调靠代次校验丢弃。
      */
     private void startLineEnhancements(Vod item) {
@@ -463,7 +463,7 @@ public class VodPlaybackController {
             }
         }
         if (added.isEmpty()) return;
-        if (!speedSorted && !PlayerSetting.isAutoSortSpeed()) FlagOrder.apply(host.getVodKey(), state.getFlags());
+        if (!speedSorted && !(PlayerSetting.isLineSpeedTest() && PlayerSetting.isAutoSortSpeed())) FlagOrder.apply(host.getVodKey(), state.getFlags());
         SpiderDebug.log("B6", "[B6] progressive appended total=%d", state.getFlags().size());
         host.renderFlags(state.getFlags());
         maybeSwitchToFirstFlag(added);
@@ -472,6 +472,7 @@ public class VodPlaybackController {
     }
 
     private void testSpeed(int gen, Flag flag) {
+        if (!PlayerSetting.isLineSpeedTest()) return;
         pendingSpeed++;
         speedTester.test(host.getVodKey(), flag, speed -> App.post(() -> {
             if (gen != lineGeneration) return;
@@ -483,12 +484,7 @@ public class VodPlaybackController {
     }
 
     private void maybeAutoSort(String reason) {
-        if (PlayerSetting.isAutoSortSpeed()) sortFlagsBySpeed(reason);
-    }
-
-    /** 详情页「按速度排序」按钮手动触发：临时按速度排，不覆盖保存的自定义顺序。 */
-    public void sortBySpeed() {
-        sortFlagsBySpeed("manual");
+        if (PlayerSetting.isLineSpeedTest() && PlayerSetting.isAutoSortSpeed()) sortFlagsBySpeed(reason);
     }
 
     /**

@@ -172,7 +172,7 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
     private void initShellView() {
         long start = System.currentTimeMillis();
         visibleCount = 0;
-        for (Site site : VodConfig.get().getSites()) if (!site.isHide()) visibleCount++;
+        for (Site site : VodConfig.get().getSites()) if (!site.isHide() && (action || !site.isUserHidden())) visibleCount++;
         setRootWidth();
         binding.action.setVisibility(action ? View.VISIBLE : View.GONE);
         setActionEnabled(false);
@@ -187,7 +187,7 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
         if (binding == null || listLoaded) return;
         listLoaded = true;
         long start = System.currentTimeMillis();
-        adapter = new SiteAdapter(this);
+        adapter = new SiteAdapter(this, action);
         adapter.setDisplayLimit(INITIAL_BATCH);
         log("adapter created cost=%sms items=%s action=%s immediate=%s", cost(start), adapter.getTotalCount(), action, immediate);
         if (adapter.getTotalCount() == 0) {
@@ -246,6 +246,7 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
         });
         binding.search.setOnClickListener(v -> setType(v.isSelected() ? 0 : 1));
         binding.change.setOnClickListener(v -> setType(v.isSelected() ? 0 : 2));
+        binding.hide.setOnClickListener(v -> setType(v.isSelected() ? 0 : 3));
     }
 
     private void setRecyclerView() {
@@ -268,6 +269,7 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
     private void setType(int type) {
         binding.search.setSelected(type == 1);
         binding.change.setSelected(type == 2);
+        binding.hide.setSelected(type == 3);
         binding.select.setClickable(type > 0);
         binding.cancel.setClickable(type > 0);
         this.type = type;
@@ -300,6 +302,7 @@ public class SiteDialog extends BaseAlertDialog implements SiteAdapter.OnClickLi
     private void setActionEnabled(boolean enabled) {
         binding.search.setEnabled(enabled);
         binding.change.setEnabled(enabled);
+        binding.hide.setEnabled(enabled);
         binding.mode.setEnabled(enabled);
         binding.select.setEnabled(enabled && type > 0);
         binding.cancel.setEnabled(enabled && type > 0);

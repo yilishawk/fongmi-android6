@@ -49,7 +49,6 @@
     <string name="play_scale">Default</string>
     <string name="play_config">Config</string>
     <string name="play_change">Change</string>
-    <string name="detail_sort_speed">Sort by speed</string>
     <string name="detail_flag_order_hint">Long-press a line, move with D-pad, OK to save order</string>
     <string name="detail_flag_order_saved">Line order saved for this site</string>
     <string name="play_invert">Invert</string>
@@ -320,6 +319,7 @@
     <string name="player_adblock">Remove ads</string>
     <string name="player_adblock_toast">Ad removal notice</string>
     <string name="player_auto_sort_speed">Auto sort lines by speed</string>
+    <string name="player_line_speed_test">Line speed test</string>
     <string name="player_osd">On-screen display</string>
     <string name="osd_title">Title</string>
     <string name="osd_size">Resolution</string>
@@ -401,6 +401,10 @@
     <string name="update_latest_detail">Already up to date: %1$s (%2$d)</string>
     <string name="update_confirm">Update</string>
     <string name="update_install_unavailable">No system component can install this package. Please install it manually.</string>
+    <string name="update_formal">Formal</string>
+    <string name="update_test">Test build</string>
+    <string name="update_choose">Choose a build to install. Current %1$s (%2$d). Same code overwrites; a higher formal code switches back from a test build.</string>
+    <string name="update_downgrade">This build (%1$d) is older than the installed one (%2$d) and cannot be installed over it.</string>
     <string name="update_failed">Update check failed</string>
 
     <!-- Crash -->
