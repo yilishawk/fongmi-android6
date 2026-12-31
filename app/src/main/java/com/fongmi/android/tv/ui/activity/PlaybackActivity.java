@@ -4,6 +4,7 @@ import android.app.PendingIntent;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.ServiceConnection;
+import android.content.pm.ResolveInfo;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -41,6 +42,7 @@ import com.fongmi.android.tv.setting.DanmakuSetting;
 import com.fongmi.android.tv.setting.PlayerSetting;
 import com.fongmi.android.tv.setting.SubtitleSetting;
 import com.fongmi.android.tv.ui.base.BaseActivity;
+import com.fongmi.android.tv.ui.dialog.ExternalPlayerDialog;
 import com.fongmi.android.tv.utils.ResUtil;
 import com.github.catvod.net.OkHttp;
 import com.google.common.util.concurrent.ListenableFuture;
@@ -159,7 +161,11 @@ public abstract class PlaybackActivity extends BaseActivity implements MediaCont
     public void onChoose() {
         if (!hasPlaybackSource()) return;
         PlayerManager player = player();
-        PlaybackIntent.choose(this, player.getUrl(), player.getHeaders(), player.isVod(), player.getPosition(), player.getMediaTitle());
+        ExternalPlayerDialog.show(this, player.getUrl(), player.getHeaders(), player.isVod(), player.getPosition(), player.getMediaTitle());
+    }
+
+    public void onExternalPlayer(ResolveInfo info, String url, Map<String, String> headers, boolean isVod, long position, CharSequence title) {
+        PlaybackIntent.launch(this, info, url, headers, isVod, position, title);
         setRedirect(true);
     }
 
